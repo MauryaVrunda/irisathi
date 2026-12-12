@@ -4,15 +4,36 @@ import { useLanguage } from '../context/LanguageContext';
 import { Compass } from 'lucide-react';
 
 interface QuadrantRadarProps {
-  quadrantCounts: QuadrantCounts;
-  totalLesions: number;
+  quadrantCounts?: QuadrantCounts;
+  totalLesions?: number;
 }
 
 export const QuadrantRadar: React.FC<QuadrantRadarProps> = ({
   quadrantCounts,
-  totalLesions
+  totalLesions = 0
 }) => {
   const { t } = useLanguage();
+
+  if (!quadrantCounts) {
+    return (
+      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-3">
+          <div className="flex items-center gap-2">
+            <Compass className="w-4 h-4 text-cyan-600" />
+            <h3 className="text-sm font-bold tracking-tight text-slate-900 uppercase font-sans">
+              {t.quadTitle}
+            </h3>
+          </div>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+            NOT ASSESSED
+          </span>
+        </div>
+        <p className="text-xs text-slate-500 leading-relaxed">
+          Quadrant-level lesion distribution is not assessed by the five-class EfficientNet-B0 DR grading model. Requires clinician fundus examination.
+        </p>
+      </div>
+    );
+  }
 
   const maxVal = Math.max(
     1,

@@ -1,1 +1,1 @@
-"""Utility helpers."""
+"""Shared helpers."""

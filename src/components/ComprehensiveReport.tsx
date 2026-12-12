@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
-import { ScreeningCase } from '../types';
+import React from 'react';
+import { QualityMetric, ScreeningCase } from '../types';
 import { useLanguage } from '../context/LanguageContext';
-import { useScreening } from '../context/ScreeningContext';
 import { LOGO_ASSET_PATH, getGradcamForCase } from '../services/sampleData';
-import { getPdfReportUrl } from '../services/api';
-import { Printer, Download, ArrowLeft } from 'lucide-react';
+import { useExplainabilityVisual } from '../services/useExplainabilityVisual';
+import { resolveExplainabilityImage } from '../services/explainability';
+import { Printer, Download, ArrowLeft, ShieldCheck, AlertTriangle, CheckCircle, FileText } from 'lucide-react';
 
 interface ComprehensiveReportProps {
   screeningCase: ScreeningCase;
@@ -16,41 +16,41 @@ export const ComprehensiveReport: React.FC<ComprehensiveReportProps> = ({
   onBack
 }) => {
   const { t, language } = useLanguage();
-  const { backendStatus } = useScreening();
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
-  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   const { patient, quality, aiResult, clinicianReview, followUps } = screeningCase;
+  const explainabilityMetadata = aiResult?.explainability;
+  const explainabilityVisual = useExplainabilityVisual(
+    screeningCase.id,
+    explainabilityMetadata?.imageToken,
+    aiResult?.isDemo ? null : explainabilityMetadata?.targetClass
+  );
+  const actualHeatmapImage = aiResult && !aiResult.isDemo
+    ? resolveExplainabilityImage(
+        false,
+        explainabilityMetadata,
+        aiResult.modelIdentifier,
+        undefined,
+        explainabilityVisual?.heatmapImage
+      )
+    : null;
+  const actualOverlayImage = actualHeatmapImage ? explainabilityVisual?.overlayImage : null;
+  const demoSaliencyImage = aiResult?.isDemo
+    ? screeningCase.gradcamUri || getGradcamForCase(screeningCase)
+    : null;
+
+  const qualityMetricValue = (metric?: QualityMetric) => {
+    if (!metric || metric.passed === 'review') return 'Not assessed';
+    if (typeof metric.score === 'number') {
+      return `${metric.score}% · ${metric.passed ? 'Passed' : 'Failed'}`;
+    }
+    return metric.passed ? 'Passed' : 'Failed';
+  };
 
   const handlePrint = () => {
     try {
       window.print();
     } catch (err) {
       console.warn('Print not supported in current frame:', err);
-    }
-  };
-
-  const handleDownloadPdf = async () => {
-    setDownloadingPdf(true);
-    setPdfNotice(null);
-    try {
-      const response = await fetch(getPdfReportUrl(screeningCase.id, language));
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = `${screeningCase.id}_clinical_report.pdf`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.URL.revokeObjectURL(url);
-    } catch {
-      setPdfNotice('Backend PDF generator is offline. Use Print / Save as PDF fallback.');
-    } finally {
-      setDownloadingPdf(false);
     }
   };
 
@@ -68,6 +68,43 @@ export const ComprehensiveReport: React.FC<ComprehensiveReportProps> = ({
         return 'bg-rose-50 text-rose-800 border-rose-300';
     }
   };
+
+  if (!aiResult) {
+    return (
+      <div className="space-y-4">
+        {onBack && (
+          <button onClick={onBack} className="px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700">
+            {t.repBackBtn}
+          </button>
+        )}
+        <section className="rounded-xl border border-rose-200 bg-rose-50 p-5 space-y-2">
+          <h2 className="font-bold text-rose-900">No screening prediction available</h2>
+          <p className="text-sm text-rose-800">
+            The image did not pass eligibility checks, or assessment was unavailable. No DR grade, confidence, or probability distribution was generated.
+          </p>
+          <p className="text-xs font-mono font-bold text-rose-900">
+            Quality gate: {quality.status.toUpperCase()}
+          </p>
+        </section>
+        <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-2">
+          <h3 className="text-sm font-bold text-slate-900">Image eligibility checks</h3>
+          {quality.checks?.length ? quality.checks.map((check) => (
+            <div key={check.id} className="flex items-start justify-between gap-4 border-t border-slate-100 py-2 text-xs">
+              <span className="font-semibold text-slate-800">{check.name}</span>
+              <span className={check.passed === true ? 'text-emerald-700' : check.passed === false ? 'text-rose-700' : 'text-amber-700'}>
+                {check.passed === true ? 'Passed' : check.passed === false ? 'Failed' : 'Not assessed'}
+              </span>
+              <span className="text-slate-500">{check.description}</span>
+            </div>
+          )) : (
+            <p className="border-t border-slate-100 pt-2 text-xs text-slate-500">
+              Metrics: Not assessed. {quality.note || 'Upload a readable retinal image and run the backend checks.'}
+            </p>
+          )}
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -88,29 +125,10 @@ export const ComprehensiveReport: React.FC<ComprehensiveReportProps> = ({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {pdfNotice && (
-            <span className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded">
-              {pdfNotice}
-            </span>
-          )}
-          <button
-            onClick={handleDownloadPdf}
-            disabled={downloadingPdf}
-            className="print-keep flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-4 h-4 text-emerald-700" />
-            <span>
-              {downloadingPdf
-                ? 'Generating PDF...'
-                : backendStatus === 'online'
-                ? 'Download Clinical PDF'
-                : 'Download PDF (Backend)'}
-            </span>
-          </button>
+        <div className="flex items-center gap-2">
           <button
             onClick={handlePrint}
-            className="print-keep flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm transition-colors cursor-pointer"
+            className="print-keep flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm transition-colors"
           >
             <Printer className="w-4 h-4" />
             {t.repPrintBtn} / {t.repPdfBtn}
@@ -208,45 +226,45 @@ export const ComprehensiveReport: React.FC<ComprehensiveReportProps> = ({
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
               {t.repSectionQuality}
             </h3>
-            <span className="font-mono text-xs font-bold text-emerald-700">
-              Score: {quality.overallScore}% · {quality.status.toUpperCase()}
+            <span className={`font-mono text-xs font-bold ${quality.status === 'passed' ? 'text-emerald-700' : quality.status === 'failed' ? 'text-rose-700' : 'text-amber-700'}`}>
+              {typeof quality.overallScore !== 'number' ? 'Technical score: Not assessed' : `Demo score: ${quality.overallScore}%`} · {quality.status.toUpperCase()}
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
             <div className="p-2 bg-white rounded border border-slate-200">
               <span className="text-slate-500 block">Fundus FOV</span>
               <span className="font-mono font-bold text-slate-800">
-                {quality.metrics.fundusDetected?.score ?? 95}% PASS
+                {qualityMetricValue(quality.metrics.fundusDetected)}
               </span>
             </div>
             <div className="p-2 bg-white rounded border border-slate-200">
               <span className="text-slate-500 block">Sharpness / Focus</span>
               <span className="font-mono font-bold text-slate-800">
-                {quality.metrics.focusSharpness?.score ?? 92}% PASS
+                {qualityMetricValue(quality.metrics.focusSharpness)}
               </span>
             </div>
             <div className="p-2 bg-white rounded border border-slate-200">
               <span className="text-slate-500 block">Illumination</span>
               <span className="font-mono font-bold text-slate-800">
-                {quality.metrics.illumination?.score ?? 90}% PASS
+                {qualityMetricValue(quality.metrics.illumination)}
               </span>
             </div>
             <div className="p-2 bg-white rounded border border-slate-200">
               <span className="text-slate-500 block">Macular Field</span>
               <span className="font-mono font-bold text-slate-800">
-                {quality.metrics.fieldOfView?.score ?? 94}% PASS
+                {qualityMetricValue(quality.metrics.fieldOfView)}
               </span>
             </div>
             <div className="p-2 bg-white rounded border border-slate-200">
               <span className="text-slate-500 block">Resolution</span>
               <span className="font-mono font-bold text-slate-800">
-                {quality.resolutionDetail || '1536×1536'}
+                {quality.resolutionDetail || 'Not assessed'}
               </span>
             </div>
           </div>
         </div>
 
-        {/* 4. Original Retinal Image & 5. Grad-CAM++ Saliency Heatmap */}
+        {/* Original retinal image and explainability visualization */}
         <div>
           <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-3">
             {t.repSectionImages}
@@ -274,44 +292,75 @@ export const ComprehensiveReport: React.FC<ComprehensiveReportProps> = ({
             </div>
 
             <div className="border border-slate-200 rounded-lg p-3 bg-slate-900 text-white flex flex-col items-center">
-              <div className="flex items-center justify-between w-full mb-2 px-1">
+              <div className="flex items-center justify-between w-full mb-2 px-1 gap-2">
                 <span className="text-xs font-semibold text-slate-200 font-mono">
-                  Grad-CAM++ Saliency Heatmap
+                  {aiResult.isDemo ? 'Demonstration Saliency Image' : 'Grad-CAM Saliency Heatmap'}
                 </span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-950 text-cyan-300 font-mono border border-blue-800">
-                  ResNet50 · Conv5
+                  {aiResult.isDemo ? 'Demo only · not model-generated' : aiResult.modelIdentifier}
                 </span>
               </div>
-              <div className="relative w-64 h-64 rounded-full overflow-hidden bg-black flex items-center justify-center border border-slate-700 shadow-inner">
-                <img
-                  src={getGradcamForCase(screeningCase)}
-                  alt="Grad-CAM++ Saliency Heatmap"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-contain rounded-full"
-                />
-              </div>
-              {/* Jet Colormap Legend Scale */}
-              <div className="w-full max-w-[240px] mt-2 px-1">
-                <div className="h-1.5 w-full rounded-full bg-gradient-to-r from-blue-700 via-cyan-400 via-emerald-400 via-yellow-400 to-red-600 shadow-inner" />
-                <div className="flex justify-between text-[8px] text-slate-400 font-mono mt-0.5">
-                  <span>0.0 Low</span>
-                  <span>0.5 Attention</span>
-                  <span>1.0 Peak Hotspot</span>
+              {aiResult.isDemo && demoSaliencyImage ? (
+                <>
+                  <div className="relative w-64 h-64 rounded-full overflow-hidden bg-black flex items-center justify-center border border-slate-700 shadow-inner">
+                    <img
+                      src={demoSaliencyImage}
+                      alt="Demonstration saliency image, not a Grad-CAM explanation"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-contain rounded-full"
+                    />
+                  </div>
+                  <span className="text-[9px] text-amber-300 font-mono mt-2 text-center">
+                    Demonstration image only; it is not an explanation from this model.
+                  </span>
+                </>
+              ) : actualHeatmapImage ? (
+                <>
+                  <div className="relative w-64 h-64 rounded-full overflow-hidden bg-black flex items-center justify-center border border-slate-700 shadow-inner">
+                    <img
+                      src={actualHeatmapImage}
+                      alt={`Grad-CAM heatmap for ${explainabilityMetadata?.targetClassName || `grade ${explainabilityMetadata?.targetClass}`}`}
+                      className="w-full h-full object-contain rounded-full"
+                    />
+                  </div>
+                  <div className="w-full max-w-[240px] mt-2 px-1">
+                    <div className="h-1.5 w-full rounded-full bg-gradient-to-r from-blue-700 via-cyan-400 via-emerald-400 via-yellow-400 to-red-600 shadow-inner" />
+                    <div className="flex justify-between text-[8px] text-slate-400 font-mono mt-0.5">
+                      <span>0.0 Low</span>
+                      <span>0.5</span>
+                      <span>1.0 High</span>
+                    </div>
+                  </div>
+                  {actualOverlayImage && (
+                    <details className="mt-2 text-center">
+                      <summary className="cursor-pointer text-[10px] text-cyan-300">View heatmap blended with original</summary>
+                      <img
+                        src={actualOverlayImage}
+                        alt="Grad-CAM blended with the original retinal image"
+                        className="mt-2 w-64 h-64 object-contain rounded-full bg-black"
+                      />
+                    </details>
+                  )}
+                  <span className="text-[9px] text-slate-400 font-mono mt-2 text-center">
+                    {explainabilityMetadata?.method} · explanation target: {explainabilityMetadata?.targetClassName || `Grade ${explainabilityMetadata?.targetClass}`}
+                  </span>
+                </>
+              ) : (
+                <div className="w-64 h-64 rounded-full bg-slate-950 border border-slate-700 flex flex-col items-center justify-center text-center p-6">
+                  <span className="text-xs font-mono font-bold text-slate-300 mb-1">
+                    Explainability {explainabilityMetadata?.status === 'failed' ? 'Generation Failed' : 'Unavailable'}
+                  </span>
+                  <span className="text-[11px] text-slate-400 leading-relaxed">
+                    {explainabilityMetadata?.message || 'No genuine Grad-CAM heatmap was generated for this inference. No synthetic or demonstration heatmap is substituted.'}
+                  </span>
                 </div>
-              </div>
-              <span className="text-[9px] text-slate-400 font-mono mt-1 text-center">
-                Multi-Scale Gradient-weighted Class Activation Mapping
-              </span>
+              )}
             </div>
           </div>
         </div>
 
         {/* 6. AI Diagnostic Classification & 7. ICDR Probability Distribution */}
-        <div className="border border-amber-200 rounded-lg p-5 bg-white">
-          <div className="mb-3 px-3 py-2 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-medium">
-            <strong>Assistive AI Output (Non-Diagnostic Prototype):</strong>{' '}
-            {aiResult.disclaimer || 'For decision support only; requires clinician verification prior to clinical action.'}
-          </div>
+        <div className="border border-slate-200 rounded-lg p-5 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 mb-4">
             <div>
               <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 block">
@@ -367,54 +416,70 @@ export const ComprehensiveReport: React.FC<ComprehensiveReportProps> = ({
             <h4 className="font-bold text-slate-900 border-b border-slate-200 pb-1 mb-2 uppercase text-[11px] tracking-wider">
               {t.repSectionLesions}
             </h4>
-            <div className="grid grid-cols-2 gap-2 font-mono mb-3">
-              <div className="bg-white p-2 rounded border border-slate-200">
-                <span className="text-slate-500 text-[10px] block">{t.pathMicroaneurysm}</span>
-                <span className="text-base font-bold text-red-700">{aiResult.lesionCounts.microaneurysms}</span>
-              </div>
-              <div className="bg-white p-2 rounded border border-slate-200">
-                <span className="text-slate-500 text-[10px] block">{t.pathHemorrhage}</span>
-                <span className="text-base font-bold text-rose-700">{aiResult.lesionCounts.hemorrhages}</span>
-              </div>
-              <div className="bg-white p-2 rounded border border-slate-200">
-                <span className="text-slate-500 text-[10px] block">{t.pathHardExudate}</span>
-                <span className="text-base font-bold text-amber-700">{aiResult.lesionCounts.hardExudates}</span>
-              </div>
-              <div className="bg-white p-2 rounded border border-slate-200">
-                <span className="text-slate-500 text-[10px] block">{t.pathNeovascularization}</span>
-                <span className="text-base font-bold text-cyan-700">{aiResult.lesionCounts.neovascularizations}</span>
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-600 leading-relaxed">
-              Total indexed pathological foci detected across field: <strong>{aiResult.lesionCounts.total}</strong>
-            </p>
+            {aiResult.lesionCounts ? (
+              <>
+                <div className="grid grid-cols-2 gap-2 font-mono mb-3">
+                  <div className="bg-white p-2 rounded border border-slate-200">
+                    <span className="text-slate-500 text-[10px] block">{t.pathMicroaneurysm}</span>
+                    <span className="text-base font-bold text-red-700">{aiResult.lesionCounts.microaneurysms}</span>
+                  </div>
+                  <div className="bg-white p-2 rounded border border-slate-200">
+                    <span className="text-slate-500 text-[10px] block">{t.pathHemorrhage}</span>
+                    <span className="text-base font-bold text-rose-700">{aiResult.lesionCounts.hemorrhages}</span>
+                  </div>
+                  <div className="bg-white p-2 rounded border border-slate-200">
+                    <span className="text-slate-500 text-[10px] block">{t.pathHardExudate}</span>
+                    <span className="text-base font-bold text-amber-700">{aiResult.lesionCounts.hardExudates}</span>
+                  </div>
+                  <div className="bg-white p-2 rounded border border-slate-200">
+                    <span className="text-slate-500 text-[10px] block">{t.pathNeovascularization}</span>
+                    <span className="text-base font-bold text-cyan-700">{aiResult.lesionCounts.neovascularizations}</span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Total indexed pathological foci detected across field: <strong>{aiResult.lesionCounts.total}</strong>
+                </p>
+              </>
+            ) : (
+              <p className="text-[11px] text-slate-500 italic py-2">
+                Not assessed — five-class DR classifier does not output individual lesion counts. Requires clinician assessment.
+              </p>
+            )}
           </div>
 
           <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/50">
             <h4 className="font-bold text-slate-900 border-b border-slate-200 pb-1 mb-2 uppercase text-[11px] tracking-wider">
               {t.repSectionQuadrant}
             </h4>
-            <div className="grid grid-cols-2 gap-2 font-mono mb-2">
-              <div className="p-2 bg-white rounded border border-slate-200">
-                <span className="text-slate-500 text-[10px] block">Superior Temporal (ST)</span>
-                <span className="font-bold text-slate-800">{aiResult.quadrantCounts.superiorTemporal} lesions</span>
-              </div>
-              <div className="p-2 bg-white rounded border border-slate-200">
-                <span className="text-slate-500 text-[10px] block">Superior Nasal (SN)</span>
-                <span className="font-bold text-slate-800">{aiResult.quadrantCounts.superiorNasal} lesions</span>
-              </div>
-              <div className="p-2 bg-white rounded border border-slate-200">
-                <span className="text-slate-500 text-[10px] block">Inferior Temporal (IT)</span>
-                <span className="font-bold text-slate-800">{aiResult.quadrantCounts.inferiorTemporal} lesions</span>
-              </div>
-              <div className="p-2 bg-white rounded border border-slate-200">
-                <span className="text-slate-500 text-[10px] block">Inferior Nasal (IN)</span>
-                <span className="font-bold text-slate-800">{aiResult.quadrantCounts.inferiorNasal} lesions</span>
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-600 italic">
-              Conforms to the ICDR 4:2:1 multi-quadrant risk stratification protocol.
-            </p>
+            {aiResult.quadrantCounts ? (
+              <>
+                <div className="grid grid-cols-2 gap-2 font-mono mb-2">
+                  <div className="p-2 bg-white rounded border border-slate-200">
+                    <span className="text-slate-500 text-[10px] block">Superior Temporal (ST)</span>
+                    <span className="font-bold text-slate-800">{aiResult.quadrantCounts.superiorTemporal} lesions</span>
+                  </div>
+                  <div className="p-2 bg-white rounded border border-slate-200">
+                    <span className="text-slate-500 text-[10px] block">Superior Nasal (SN)</span>
+                    <span className="font-bold text-slate-800">{aiResult.quadrantCounts.superiorNasal} lesions</span>
+                  </div>
+                  <div className="p-2 bg-white rounded border border-slate-200">
+                    <span className="text-slate-500 text-[10px] block">Inferior Temporal (IT)</span>
+                    <span className="font-bold text-slate-800">{aiResult.quadrantCounts.inferiorTemporal} lesions</span>
+                  </div>
+                  <div className="p-2 bg-white rounded border border-slate-200">
+                    <span className="text-slate-500 text-[10px] block">Inferior Nasal (IN)</span>
+                    <span className="font-bold text-slate-800">{aiResult.quadrantCounts.inferiorNasal} lesions</span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-600 italic">
+                  Conforms to the ICDR 4:2:1 multi-quadrant risk stratification protocol.
+                </p>
+              </>
+            ) : (
+              <p className="text-[11px] text-slate-500 italic py-2">
+                Not assessed — quadrant-level localization is not supported by this model. Requires clinician evaluation.
+              </p>
+            )}
           </div>
         </div>
 
@@ -424,24 +489,26 @@ export const ComprehensiveReport: React.FC<ComprehensiveReportProps> = ({
             <h4 className="font-bold text-slate-900 uppercase text-[11px] tracking-wider mb-1">
               {t.repSectionRationale}
             </h4>
-            <p className="text-slate-700">{aiResult.clinicalRationale}</p>
+            <p className="text-slate-700">
+              {aiResult.clinicalRationale || 'Not assessed automatically — please refer to the AI grade distribution and perform clinician fundus evaluation.'}
+            </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-200">
             <div>
               <strong className="text-slate-800 block mb-0.5">{t.repSectionMicrovascular}:</strong>
-              <p className="text-slate-600 text-[11px]">{aiResult.anatomicalDistribution}</p>
+              <p className="text-slate-600 text-[11px]">{aiResult.anatomicalDistribution || 'Not assessed'}</p>
             </div>
             <div>
               <strong className="text-slate-800 block mb-0.5">{t.repSectionMacular}:</strong>
               <p className="text-slate-600 text-[11px] uppercase font-mono text-amber-800 font-bold">
-                Level: {aiResult.macularRiskAssessment}
+                Level: {aiResult.macularRiskAssessment || 'Not assessed'}
               </p>
-              <p className="text-slate-600 text-[11px] mt-0.5">{aiResult.visualThreatAssessment}</p>
+              <p className="text-slate-600 text-[11px] mt-0.5">{aiResult.visualThreatAssessment || 'Requires clinician assessment'}</p>
             </div>
             <div>
               <strong className="text-slate-800 block mb-0.5">{t.repSectionProtocol}:</strong>
-              <p className="text-slate-600 text-[11px]">{aiResult.clinicalProtocol}</p>
+              <p className="text-slate-600 text-[11px]">{aiResult.clinicalProtocol || aiResult.referralRecommendation}</p>
             </div>
           </div>
         </div>

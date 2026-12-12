@@ -4,8 +4,8 @@ import { useLanguage } from '../context/LanguageContext';
 import { ListFilter, ShieldAlert } from 'lucide-react';
 
 interface LesionTableProps {
-  lesions: Lesion[];
-  counts: AIAnalysisResult['lesionCounts'];
+  lesions?: Lesion[];
+  counts?: AIAnalysisResult['lesionCounts'];
   isDemo?: boolean;
 }
 
@@ -15,6 +15,27 @@ export const LesionTable: React.FC<LesionTableProps> = ({
   isDemo
 }) => {
   const { t } = useLanguage();
+
+  if (!counts || !lesions) {
+    return (
+      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 mb-3">
+          <div className="flex items-center gap-2">
+            <ListFilter className="w-4 h-4 text-blue-600" />
+            <h3 className="text-sm font-bold tracking-tight text-slate-900 uppercase font-sans">
+              {t.lesionTableTitle}
+            </h3>
+          </div>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+            NOT ASSESSED
+          </span>
+        </div>
+        <p className="text-xs text-slate-500 leading-relaxed">
+          Individual lesion localization and counts (microaneurysms, hemorrhages, hard exudates, neovascularization) are not produced by the five-class DR classifier. Clinician review is required.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">

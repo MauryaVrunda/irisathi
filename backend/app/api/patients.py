@@ -1,130 +1,104 @@
-"""Patient management API endpoints."""
-
-from __future__ import annotations
+"""Local prototype patient-record endpoints backed by SQLite."""
 
 import json
-from typing import List, Optional
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session, joinedload
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.database import get_db
-from app.core.models import PatientRecord
-from app.schemas.screening import PatientIn, PatientOut
-
-router = APIRouter(prefix="/patients", tags=["patients"])
+from app.core.config import get_settings
 
 
-def _patient_to_out(record: PatientRecord) -> PatientOut:
-    symptoms = []
+router = APIRouter(prefix="/api/patients", tags=["patients"])
+
+
+class PatientInput(BaseModel):
+    """Matches the patient fields currently used by the TypeScript frontend."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=3, max_length=80, pattern=r"^[A-Za-z0-9._-]+$")
+    name: str = Field(min_length=1, max_length=120)
+    age: int = Field(ge=1, le=120)
+    gender: Literal["male", "female", "other"]
+    mobile: str = Field(default="", max_length=32)
+    village: str = Field(default="", max_length=120)
+    district: str = Field(default="", max_length=120)
+    state: str = Field(default="", max_length=120)
+    diabetesStatus: Literal["diagnosed", "suspected", "gestational", "type1"]
+    diabetesDurationYears: float = Field(ge=0, le=120)
+    hba1c: float | None = Field(default=None, ge=0, le=40)
+    bloodGlucose: float | None = Field(default=None, ge=0, le=3000)
+    previousDrHistory: Literal["none", "mild", "moderate", "laser_treatment", "unknown"]
+    previousOphthVisit: Literal["never", "within_6m", "1_to_2y", "more_than_2y"]
+    symptoms: list[str] = Field(default_factory=list, max_length=30)
+    eye: Literal["right", "left", "both"]
+    isAnonymous: bool = True
+
+
+class PatientRecord(PatientInput):
+    createdAt: datetime
+
+
+def _database_path() -> Path:
+    return get_settings().backend_path(get_settings().patient_database_path)
+
+
+def _connect() -> sqlite3.Connection:
+    connection = sqlite3.connect(_database_path(), timeout=5)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def initialize_patient_store() -> None:
+    path = _database_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path, timeout=5) as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS patients (
+                patient_id TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+
+@router.post("/", response_model=PatientRecord, status_code=status.HTTP_201_CREATED)
+def create_patient(patient: PatientInput) -> PatientRecord:
+    created_at = datetime.now(UTC)
+    payload = patient.model_dump_json()
     try:
-        symptoms = json.loads(record.symptoms_json or "[]")
-    except ValueError:
-        symptoms = []
-    return PatientOut(
-        id=record.id,
-        name=record.name,
-        age=record.age,
-        gender=record.gender,  # type: ignore[arg-type]
-        mobile=record.mobile,
-        village=record.village,
-        district=record.district,
-        state=record.state,
-        diabetes_status=record.diabetes_status,  # type: ignore[arg-type]
-        diabetes_duration_years=record.diabetes_duration_years,
-        hba1c=record.hba1c,
-        blood_glucose=record.blood_glucose,
-        previous_dr_history=record.previous_dr_history,  # type: ignore[arg-type]
-        previous_ophth_visit=record.previous_ophth_visit,  # type: ignore[arg-type]
-        symptoms=symptoms,
-        eye=record.preferred_eye,  # type: ignore[arg-type]
-        is_anonymous=record.is_anonymous,
-        screening_count=len(record.screenings) if record.screenings is not None else 0,
-    )
+        with _connect() as connection:
+            connection.execute(
+                "INSERT INTO patients (patient_id, payload, created_at) VALUES (?, ?, ?)",
+                (patient.id, payload, created_at.isoformat()),
+            )
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="A patient with this ID already exists.") from exc
+    except sqlite3.OperationalError as exc:
+        raise HTTPException(status_code=503, detail="Patient storage is unavailable.") from exc
+
+    return PatientRecord(**patient.model_dump(), createdAt=created_at)
 
 
-@router.get("", response_model=List[PatientOut])
-def list_patients(
-    search: Optional[str] = Query(default=None),
-    db: Session = Depends(get_db),
-) -> List[PatientOut]:
-    """List registered patients with optional search across ID, name, village, or mobile."""
-    records = (
-        db.query(PatientRecord)
-        .options(joinedload(PatientRecord.screenings))
-        .order_by(PatientRecord.created_at.desc())
-        .all()
-    )
-    term = (search or "").strip().lower()
-    if term:
-        records = [
-            r
-            for r in records
-            if term in f"{r.id} {r.name} {r.village} {r.mobile}".lower()
-        ]
-    return [_patient_to_out(r) for r in records]
+@router.get("/{patient_id}", response_model=PatientRecord)
+def get_patient(patient_id: str) -> PatientRecord:
+    try:
+        with _connect() as connection:
+            row = connection.execute(
+                "SELECT payload, created_at FROM patients WHERE patient_id = ?",
+                (patient_id,),
+            ).fetchone()
+    except sqlite3.OperationalError as exc:
+        raise HTTPException(status_code=503, detail="Patient storage is unavailable.") from exc
 
+    if row is None:
+        raise HTTPException(status_code=404, detail="Patient record not found.")
 
-@router.post("", response_model=PatientOut, status_code=status.HTTP_201_CREATED)
-def upsert_patient(payload: PatientIn, db: Session = Depends(get_db)) -> PatientOut:
-    """Create or update a patient profile."""
-    existing = db.get(PatientRecord, payload.id)
-    if existing is None:
-        existing = PatientRecord(
-            id=payload.id,
-            name=payload.name,
-            age=payload.age,
-            gender=payload.gender,
-            mobile=payload.mobile,
-            village=payload.village,
-            district=payload.district,
-            state=payload.state,
-            diabetes_status=payload.diabetes_status,
-            diabetes_duration_years=payload.diabetes_duration_years,
-            hba1c=payload.hba1c,
-            blood_glucose=payload.blood_glucose,
-            previous_dr_history=payload.previous_dr_history,
-            previous_ophth_visit=payload.previous_ophth_visit,
-            symptoms_json=json.dumps(payload.symptoms),
-            preferred_eye=payload.eye,
-            is_anonymous=payload.is_anonymous,
-        )
-        db.add(existing)
-    else:
-        existing.name = payload.name
-        existing.age = payload.age
-        existing.gender = payload.gender
-        existing.mobile = payload.mobile
-        existing.village = payload.village
-        existing.district = payload.district
-        existing.state = payload.state
-        existing.diabetes_status = payload.diabetes_status
-        existing.diabetes_duration_years = payload.diabetes_duration_years
-        existing.hba1c = payload.hba1c
-        existing.blood_glucose = payload.blood_glucose
-        existing.previous_dr_history = payload.previous_dr_history
-        existing.previous_ophth_visit = payload.previous_ophth_visit
-        existing.symptoms_json = json.dumps(payload.symptoms)
-        existing.preferred_eye = payload.eye
-        existing.is_anonymous = payload.is_anonymous
-
-    db.commit()
-    db.refresh(existing)
-    return _patient_to_out(existing)
-
-
-@router.get("/{patient_id}", response_model=PatientOut)
-def get_patient(patient_id: str, db: Session = Depends(get_db)) -> PatientOut:
-    """Retrieve a single patient record by ID."""
-    record = (
-        db.query(PatientRecord)
-        .options(joinedload(PatientRecord.screenings))
-        .filter(PatientRecord.id == patient_id)
-        .first()
-    )
-    if record is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Patient '{patient_id}' not found.",
-        )
-    return _patient_to_out(record)
+    patient = PatientInput.model_validate(json.loads(row["payload"]))
+    return PatientRecord(**patient.model_dump(), createdAt=datetime.fromisoformat(row["created_at"]))

@@ -14,7 +14,7 @@ export const PatientSmsPanel: React.FC<PatientSmsPanelProps> = ({ screeningCase 
 
   const [customMessage, setCustomMessage] = useState<string>(() => {
     // Generate default localized message based on referral status
-    if (screeningCase.aiResult.predictedGrade >= 2) {
+    if (screeningCase.aiResult?.predictedGrade >= 2) {
       return t.fuSmsTemplateReferral;
     }
     return t.fuSmsTemplateRescreen;
@@ -24,12 +24,14 @@ export const PatientSmsPanel: React.FC<PatientSmsPanelProps> = ({ screeningCase 
 
   // Synchronize customMessage when language or case changes
   React.useEffect(() => {
-    if (screeningCase.aiResult.predictedGrade >= 2) {
+    if (!screeningCase.aiResult) {
+      setCustomMessage('');
+    } else if (screeningCase.aiResult.predictedGrade >= 2) {
       setCustomMessage(t.fuSmsTemplateReferral);
     } else {
       setCustomMessage(t.fuSmsTemplateRescreen);
     }
-  }, [language, screeningCase.aiResult.predictedGrade, t]);
+  }, [language, screeningCase.aiResult?.predictedGrade, t]);
 
   const handleSendReminderSms = (reminder: FollowUpItem) => {
     let textToSend = customMessage;
@@ -43,7 +45,7 @@ export const PatientSmsPanel: React.FC<PatientSmsPanelProps> = ({ screeningCase 
   };
 
   const handleSendCustomSms = () => {
-    if (!customMessage.trim()) return;
+    if (!screeningCase.aiResult || !customMessage.trim()) return;
     sendSms(screeningCase.id, null, customMessage, language);
     showToast(t.fuSmsSentToast);
   };
@@ -52,6 +54,15 @@ export const PatientSmsPanel: React.FC<PatientSmsPanelProps> = ({ screeningCase 
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 4000);
   };
+
+  if (!screeningCase.aiResult) {
+    return (
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">
+        <h3 className="font-bold">Follow-up recommendations unavailable</h3>
+        <p className="mt-1">No screening prediction is available for this case, so an AI-based follow-up message cannot be prepared.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-xs space-y-6">

@@ -1,59 +1,49 @@
-"""FastAPI entrypoint for IRISaathi backend."""
-
-from __future__ import annotations
+"""IRISaathi FastAPI application entry point."""
 
 from contextlib import asynccontextmanager
+import logging
+from collections.abc import AsyncIterator
 
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 
 from app.api import health, patients, screening
 from app.core.config import get_settings
 from app.core.cors import configure_cors
-from app.core.database import SessionLocal, init_db, seed_demo_data
+from app.services.model_service import model_service
+
+
+logging.basicConfig(level=logging.INFO)
+settings = get_settings()
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    settings = get_settings()
-    init_db()
-    if settings.seed_demo_on_startup:
-        db = SessionLocal()
-        try:
-            seed_demo_data(db, settings)
-        finally:
-            db.close()
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    patients.initialize_patient_store()
+    model_service.load()
     yield
 
 
-def create_app() -> FastAPI:
-    """Create and configure the FastAPI application instance."""
-    settings = get_settings()
-    application = FastAPI(
-        title=settings.app_name,
-        version=settings.app_version,
-        description=(
-            "IRISaathi tele-ophthalmology assistive retinal screening API "
-            "(prototype decision-support tool; not a standalone clinical diagnosis)."
-        ),
-        lifespan=lifespan,
-    )
-
-    configure_cors(application, settings)
-
-    settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    application.mount(
-        "/uploads",
-        StaticFiles(directory=str(settings.upload_dir)),
-        name="uploads",
-    )
-
-    application.include_router(health.router)
-    application.include_router(health.router, prefix="/api")
-    application.include_router(patients.router, prefix="/api")
-    application.include_router(screening.router, prefix="/api")
-
-    return application
+app = FastAPI(
+    title=settings.app_name,
+    version="1.0.0",
+    description=(
+        "IRISaathi API — AI-assisted diabetic retinopathy screening prototype. "
+        "Uses an EfficientNet-B0 model trained on the APTOS 2019 dataset for "
+        "five-class DR grading. NOT for clinical use."
+    ),
+    lifespan=lifespan,
+)
+configure_cors(app)
+app.include_router(health.router)
+app.include_router(screening.router)
+app.include_router(patients.router)
 
 
-app = create_app()
+@app.get("/", tags=["health"])
+def root() -> dict[str, str]:
+    return {
+        "service": "IRISaathi API",
+        "health": "/api/health",
+        "docs": "/docs",
+        "screening": "POST /api/screenings/analyze",
+    }

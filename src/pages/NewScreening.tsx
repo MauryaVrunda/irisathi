@@ -3,9 +3,27 @@ import { useScreening } from '../context/ScreeningContext';
 import { useLanguage } from '../context/LanguageContext';
 import { Patient, QualityAssessment, AIAnalysisResult, EyeSelection, ScreeningCase } from '../types';
 import { SAMPLE_CASES, RETINA_NORMAL_PATH, RETINA_MODERATE_PATH, RETINA_SEVERE_PATH, GRADCAM_MODERATE_PATH, getGradcamForCase } from '../services/sampleData';
-import { analyzeImageQuality } from '../services/imageQuality';
-import { apiQualityCheck, dataUrlToFile } from '../services/api';
+import {
+  analyzeImage,
+  assessImage,
+  explainImage,
+  ApiError,
+  QualityGateError,
+  ModelUnavailableError,
+  NetworkError,
+  TimeoutError,
+  ScreeningApiResponse
+} from '../services/api';
 import { QualityGateCard } from '../components/QualityGateCard';
+import {
+  canRunInference,
+  createUnassessedAssessment,
+  createUnavailableAssessment,
+  mapBackendAssessment,
+  removeAssessmentSourceToken
+} from '../services/qualityGate';
+import { mapApiExplainability, isGenuineGradCam, createImageRevision } from '../services/explainability';
+import { saveExplainabilityVisual } from '../services/explainabilityCache';
 import { RetinalWorkstation } from '../components/RetinalWorkstation';
 import { ProbabilityChart } from '../components/ProbabilityChart';
 import { QuadrantRadar } from '../components/QuadrantRadar';
@@ -28,15 +46,8 @@ import {
 } from 'lucide-react';
 
 export const NewScreening: React.FC = () => {
-  const {
-    createNewCase,
-    saveCase,
-    submitScreeningToBackend,
-    submitReviewToBackend,
-    backendStatus,
-    currentCase
-  } = useScreening();
-  const { t } = useLanguage();
+  const { createNewCase, saveCase, loadSampleCase, currentCase, setCurrentCase } = useScreening();
+  const { t, language } = useLanguage();
 
   // Workflow steps: 1: demographics, 2: acquisition, 3: quality_gate, 4: ai_workstation, 5: report
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
@@ -64,11 +75,16 @@ export const NewScreening: React.FC = () => {
   const [acquisitionTab, setAcquisitionTab] = useState<'upload' | 'camera' | 'sample'>('sample');
   const [acquiredImageUri, setAcquiredImageUri] = useState<string>(RETINA_MODERATE_PATH);
   const [acquiredGradcamUri, setAcquiredGradcamUri] = useState<string>(SAMPLE_CASES[1]?.gradcamUri || GRADCAM_MODERATE_PATH);
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
-  const [selectedSampleId, setSelectedSampleId] = useState<string>('sample-2');
   const [imageFileName, setImageFileName] = useState<string>('sample_moderate_npdr.jpg');
   const [imageResolution, setImageResolution] = useState<string>('1536 × 1536 px');
   const [imageFileSize, setImageFileSize] = useState<string>('1.58 MB');
+  // The actual File object — only set when user uploads a real file (not for sample mode)
+  const [acquiredFile, setAcquiredFile] = useState<File | null>(null);
+  const acquisitionTokenRef = useRef(0);
+  const imageRevisionRef = useRef(createImageRevision());
+  const explainabilityRequestRef = useRef(0);
+  const [isChangingExplainabilityTarget, setIsChangingExplainabilityTarget] = useState(false);
+  const [explainabilityError, setExplainabilityError] = useState<string | null>(null);
 
   // Camera State
   const [cameraActive, setCameraActive] = useState<boolean>(false);
@@ -84,6 +100,49 @@ export const NewScreening: React.FC = () => {
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [analysisProgressStage, setAnalysisProgressStage] = useState<number>(0);
   const [activeAiResult, setActiveAiResult] = useState<AIAnalysisResult | null>(null);
+  // Error state for real API calls
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [analysisErrorType, setAnalysisErrorType] = useState<
+    'quality_failure' | 'model_unavailable' | 'network_error' | 'timeout' | 'api_error' | null
+  >(null);
+
+  const invalidateImageResults = () => {
+    const nextToken = acquisitionTokenRef.current + 1;
+    acquisitionTokenRef.current = nextToken;
+    imageRevisionRef.current = createImageRevision();
+    explainabilityRequestRef.current += 1;
+    setAcquiredFile(null);
+    setAcquiredImageUri('');
+    setAcquiredGradcamUri('');
+    setIsChangingExplainabilityTarget(false);
+    setExplainabilityError(null);
+    setImageFileName('');
+    setImageResolution('');
+    setImageFileSize('');
+    setQualityAssessment(null);
+    setIsAssessingQuality(false);
+    setIsAnalyzing(false);
+    setAnalysisProgressStage(0);
+    setAnalysisError(null);
+    setAnalysisErrorType(null);
+    setActiveAiResult(null);
+
+    if (currentCase) {
+      saveCase({
+        ...currentCase,
+        imageUri: '',
+        gradcamUri: undefined,
+        imageFileName: '',
+        imageResolution: '',
+        imageFileSize: '',
+        quality: createUnassessedAssessment(),
+        aiResult: null as any,
+        followUps: []
+      });
+    }
+
+    return nextToken;
+  };
 
   // Generate anonymous patient ID helper
   const handleGenerateAnonId = () => {
@@ -121,27 +180,58 @@ export const NewScreening: React.FC = () => {
     setStep(2);
   };
 
-  // File Upload Handler
+  // File Upload Handler — stores the actual File for real API submission
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setUploadedFile(file);
-    setSelectedSampleId('');
-    setActiveAiResult(null);
+    const token = invalidateImageResults();
+    setAcquisitionTab('upload');
+    setAcquiredFile(file);
     setImageFileName(file.name);
     setImageFileSize(`${(file.size / (1024 * 1024)).toFixed(2)} MB`);
 
     const reader = new FileReader();
     reader.onload = (event) => {
+      if (token !== acquisitionTokenRef.current) return;
       const uri = event.target?.result as string;
       setAcquiredImageUri(uri);
-      // Determine resolution
+      if (currentCase) {
+        saveCase({
+          ...currentCase,
+          imageUri: uri,
+          imageFileName: file.name,
+          imageFileSize: `${(file.size / (1024 * 1024)).toFixed(2)} MB`,
+          quality: createUnassessedAssessment(),
+          aiResult: null as any,
+          gradcamUri: undefined,
+          followUps: []
+        });
+      }
       const img = new Image();
       img.onload = () => {
+        if (token !== acquisitionTokenRef.current) return;
+        if (currentCase) {
+          saveCase({
+            ...currentCase,
+            imageUri: uri,
+            imageFileName: file.name,
+            imageResolution: `${img.naturalWidth} × ${img.naturalHeight} px`,
+            imageFileSize: `${(file.size / (1024 * 1024)).toFixed(2)} MB`,
+            quality: createUnassessedAssessment(),
+            aiResult: null as any,
+            gradcamUri: undefined,
+            followUps: []
+          });
+        }
         setImageResolution(`${img.naturalWidth} × ${img.naturalHeight} px`);
       };
       img.src = uri;
+    };
+    reader.onerror = () => {
+      if (token !== acquisitionTokenRef.current) return;
+      setAnalysisError('The selected image could not be read. Choose another image and try again.');
+      setAnalysisErrorType('api_error');
     };
     reader.readAsDataURL(file);
   };
@@ -186,16 +276,24 @@ export const NewScreening: React.FC = () => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+      const token = invalidateImageResults();
+      setAcquisitionTab('camera');
       const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
-      const fname = `cam_capture_${Date.now()}.jpg`;
-      const capturedFile = dataUrlToFile(dataUrl, fname);
-      setUploadedFile(capturedFile);
-      setSelectedSampleId('');
-      setActiveAiResult(null);
+      const fileName = `cam_capture_${Date.now()}.jpg`;
       setAcquiredImageUri(dataUrl);
-      setImageFileName(fname);
+      setImageFileName(fileName);
       setImageResolution(`${canvas.width} × ${canvas.height} px`);
-      setImageFileSize(capturedFile ? `${(capturedFile.size / (1024 * 1024)).toFixed(2)} MB` : '1.20 MB');
+      canvas.toBlob(
+        (blob) => {
+          if (blob && token === acquisitionTokenRef.current) {
+            const capturedFile = new File([blob], fileName, { type: 'image/jpeg' });
+            setAcquiredFile(capturedFile);
+            setImageFileSize(`${(blob.size / (1024 * 1024)).toFixed(2)} MB`);
+          }
+        },
+        'image/jpeg',
+        0.95
+      );
       stopCamera();
     } catch (err) {
       console.warn('Frame capture issue:', err);
@@ -220,140 +318,484 @@ export const NewScreening: React.FC = () => {
     setCameraActive(false);
   };
 
-  // Sample Selection
+  // Sample Selection — explicitly marks as demo, clears the real file
   const handleSelectSample = (sampleIndex: 0 | 1 | 2) => {
     const s = SAMPLE_CASES[sampleIndex];
-    setUploadedFile(null);
-    setSelectedSampleId(`sample-${sampleIndex + 1}`);
+    invalidateImageResults();
+    setAcquisitionTab('sample');
+    setAcquiredFile(null); // No real file — this is demo mode
     setAcquiredImageUri(s.imageUri);
     setAcquiredGradcamUri(s.gradcamUri || getGradcamForCase(s));
     setImageFileName(s.imageFileName);
     setImageResolution(s.imageResolution);
     setImageFileSize(s.imageFileSize);
-    setActiveAiResult(s.aiResult);
+    setActiveAiResult(s.aiResult); // Pre-load the demo result
   };
 
   // Proceed to Quality Gate (Step 3)
   const handleProceedToQualityGate = async () => {
+    const sourceToken = acquisitionTokenRef.current;
+    const selectedFile = acquiredFile;
+    setQualityAssessment(null);
+    setAnalysisError(null);
+    setAnalysisErrorType(null);
     setIsAssessingQuality(true);
     setStep(3);
+    try {
+      let fileToAssess = selectedFile;
+      if (!fileToAssess && acquisitionTab === 'sample') {
+        const response = await fetch(acquiredImageUri);
+        if (!response.ok) throw new ApiError(response.status, 'The selected demo image could not be loaded.');
+        const blob = await response.blob();
+        fileToAssess = new File([blob], imageFileName, { type: blob.type || 'image/jpeg' });
+      }
+      if (!fileToAssess) {
+        throw new ApiError(400, 'Choose or capture an image before running the quality checks.');
+      }
 
-    let assessment: QualityAssessment | null = null;
-    if (uploadedFile && backendStatus !== 'offline') {
-      try {
-        assessment = await apiQualityCheck(uploadedFile);
-      } catch {
-        assessment = null;
+      const result = await assessImage(fileToAssess);
+      if (sourceToken !== acquisitionTokenRef.current) return;
+
+      const assessment = mapBackendAssessment(result, sourceToken, {
+        fundus: t.qgMetricFundus,
+        focus: t.qgMetricFocus,
+        illumination: t.qgMetricIllumination,
+        fieldOfView: t.qgMetricFov,
+        resolution: t.qgMetricResolution,
+        content: t.qgMetricContent,
+        notAssessed: t.qgNotAssessed
+      });
+      setQualityAssessment(assessment);
+
+      if (!assessment.eligibility) {
+        setActiveAiResult(null);
+        setAcquiredGradcamUri('');
+        setAnalysisError(
+          `${result.reason || 'The image did not pass the backend eligibility checks.'} Upload a suitable retinal image or recapture it.`
+        );
+        setAnalysisErrorType('quality_failure');
+      }
+
+      if (currentCase) {
+        saveCase({
+          ...currentCase,
+          imageUri: acquiredImageUri,
+          imageFileName,
+          imageResolution,
+          imageFileSize,
+          quality: removeAssessmentSourceToken(assessment),
+          aiResult: null as any,
+          gradcamUri: undefined,
+          followUps: []
+        });
+      }
+    } catch (error) {
+      if (sourceToken !== acquisitionTokenRef.current) return;
+      const message = error instanceof Error ? error.message : 'The image could not be assessed.';
+      const isImageRejection = error instanceof ApiError && [400, 413, 415].includes(error.statusCode);
+      const assessment = createUnavailableAssessment(
+        message,
+        isImageRejection ? 'failed' : 'review',
+        sourceToken
+      );
+      setQualityAssessment(assessment);
+      setAnalysisError(message);
+      setAnalysisErrorType(error instanceof NetworkError ? 'network_error' : 'api_error');
+      setActiveAiResult(null);
+      setAcquiredGradcamUri('');
+      if (currentCase) {
+        saveCase({
+          ...currentCase,
+          imageUri: acquiredImageUri,
+          imageFileName,
+          imageResolution,
+          imageFileSize,
+          quality: removeAssessmentSourceToken(assessment),
+          aiResult: null as any,
+          gradcamUri: undefined,
+          followUps: []
+        });
+      }
+    } finally {
+      if (sourceToken === acquisitionTokenRef.current) setIsAssessingQuality(false);
+    }
+  };
+
+  /**
+   * Referral policy mapping from DR grade.
+   * This is a simplified protocol rule applied by the frontend — NOT a clinical decision.
+   * Grade → Status:  0,1 = Non-referable  |  2,3 = Referable  |  4 = Urgent
+   */
+  const gradeToReferral = (
+    grade: 0 | 1 | 2 | 3 | 4
+  ): { status: AIAnalysisResult['referralStatus']; recommendation: string } => {
+    if (grade <= 1) {
+      return {
+        status: 'NON_REFERABLE',
+        recommendation:
+          grade === 0
+            ? 'No diabetic retinopathy detected. Rescreen in 12 months or as clinically indicated.'
+            : 'Mild NPDR detected. Rescreen in 6–12 months. Optimize glycaemic and blood pressure control.'
+      };
+    }
+    if (grade === 2) {
+      return {
+        status: 'REFERABLE_DR',
+        recommendation:
+          'Moderate NPDR detected. Refer to ophthalmologist within 4 weeks. Review HbA1c and blood pressure.'
+      };
+    }
+    if (grade === 3) {
+      return {
+        status: 'REFERABLE_DR',
+        recommendation:
+          'Severe NPDR detected. Refer to ophthalmologist within 2 weeks. High risk of progression.'
+      };
+    }
+    return {
+      status: 'URGENT_REFERRAL',
+      recommendation:
+        'Proliferative DR detected. URGENT vitreoretinal specialist referral required within 1–2 weeks. Immediate glycaemic stabilisation.'
+    };
+  };
+
+  /**
+   * Maps the backend ScreeningApiResponse to the frontend AIAnalysisResult.
+   * Fields not produced by the classifier are intentionally omitted (undefined).
+   * No lesions, no Grad-CAM, no fabricated clinical rationale.
+   */
+  const mapApiResponseToAiResult = (resp: ScreeningApiResponse): AIAnalysisResult => {
+    const grade = resp.prediction.grade;
+    const referral = gradeToReferral(grade);
+    let explainability = {
+      ...mapApiExplainability(resp.explainability, resp.model_identifier),
+      imageToken: imageRevisionRef.current
+    };
+    if (
+      explainability.status === 'available' &&
+      (explainability.targetClass !== grade || explainability.modelIdentifier !== resp.model_identifier)
+    ) {
+      explainability = {
+        ...explainability,
+        status: 'failed',
+        available: false,
+        message: 'The returned Grad-CAM did not match this prediction or screening model.'
+      };
+    }
+    return {
+      isDemo: false,
+      predictedGrade: grade,
+      predictedGradeName: resp.prediction.grade_name,
+      confidence: resp.prediction.confidence_percent,
+      probabilities: {
+        grade0: resp.prediction.probabilities_percent.grade0,
+        grade1: resp.prediction.probabilities_percent.grade1,
+        grade2: resp.prediction.probabilities_percent.grade2,
+        grade3: resp.prediction.probabilities_percent.grade3,
+        grade4: resp.prediction.probabilities_percent.grade4
+      },
+      modelIdentifier: resp.model_identifier,
+      processingTimeMs: resp.processing_time_ms,
+      referralStatus: referral.status,
+      referralRecommendation: referral.recommendation,
+      gradcamAvailable: isGenuineGradCam(explainability, resp.model_identifier),
+      explainability
+      // lesions, lesionCounts, quadrantCounts, clinicalRationale etc. intentionally absent
+    };
+  };
+
+  // Execute AI Analysis — calls the REAL backend API
+  const handleExplainabilityTargetChange = async (
+    targetClass: 0 | 1 | 2 | 3 | 4
+  ): Promise<void> => {
+    const file = acquiredFile;
+    const caseToUpdate = currentCase;
+    const screeningId = caseToUpdate?.id;
+    const currentResult = activeAiResult;
+    if (!file || !caseToUpdate || !screeningId || !currentResult || currentResult.isDemo) return;
+
+    const sourceToken = acquisitionTokenRef.current;
+    const imageToken = imageRevisionRef.current;
+    const requestToken = explainabilityRequestRef.current + 1;
+    explainabilityRequestRef.current = requestToken;
+    setIsChangingExplainabilityTarget(true);
+    setExplainabilityError(null);
+
+    try {
+      const response = await explainImage(file, targetClass);
+      if (
+        sourceToken !== acquisitionTokenRef.current ||
+        requestToken !== explainabilityRequestRef.current ||
+        currentCase?.id !== screeningId
+      ) return;
+
+      let metadata = {
+        ...mapApiExplainability(response.explainability, response.model_identifier),
+        imageToken
+      };
+      if (
+        metadata.status === 'available' &&
+        (metadata.targetClass !== targetClass || metadata.modelIdentifier !== currentResult.modelIdentifier)
+      ) {
+        metadata = {
+          ...metadata,
+          status: 'failed',
+          available: false,
+          message: 'The returned Grad-CAM did not match the requested class or screening model.'
+        };
+      }
+      const updatedResult: AIAnalysisResult = {
+        ...currentResult,
+        gradcamAvailable: isGenuineGradCam(metadata, currentResult.modelIdentifier),
+        explainability: metadata
+      };
+
+      if (updatedResult.gradcamAvailable && response.explainability.heatmap_image) {
+        await saveExplainabilityVisual({
+          screeningId,
+          imageToken,
+          targetClass,
+          heatmapImage: response.explainability.heatmap_image,
+          overlayImage: response.explainability.overlay_image
+        });
+        if (
+          sourceToken !== acquisitionTokenRef.current ||
+          requestToken !== explainabilityRequestRef.current ||
+          currentCase?.id !== screeningId
+        ) return;
+        setAcquiredGradcamUri(response.explainability.heatmap_image);
+      } else {
+        setAcquiredGradcamUri('');
+      }
+
+      setActiveAiResult(updatedResult);
+      setExplainabilityError(metadata.status === 'available' ? null : metadata.message);
+      saveCase({
+        ...caseToUpdate,
+        aiResult: updatedResult
+      });
+    } catch (error) {
+      if (
+        sourceToken === acquisitionTokenRef.current &&
+        requestToken === explainabilityRequestRef.current
+      ) {
+        setExplainabilityError(
+          error instanceof Error ? error.message : 'Could not generate Grad-CAM for the selected class.'
+        );
+      }
+    } finally {
+      if (requestToken === explainabilityRequestRef.current) {
+        setIsChangingExplainabilityTarget(false);
       }
     }
-
-    if (!assessment) {
-      assessment = await analyzeImageQuality(acquiredImageUri, {
-        qgMetricFundus: t.qgMetricFundus,
-        qgMetricFundusDesc: t.qgMetricFundusDesc,
-        qgMetricFocus: t.qgMetricFocus,
-        qgMetricFocusDesc: t.qgMetricFocusDesc,
-        qgMetricIllumination: t.qgMetricIllumination,
-        qgMetricIlluminationDesc: t.qgMetricIlluminationDesc,
-        qgMetricFov: t.qgMetricFov,
-        qgMetricFovDesc: t.qgMetricFovDesc,
-        qgMetricResolution: t.qgMetricResolution,
-        qgMetricResolutionDesc: t.qgMetricResolutionDesc
-      });
-    }
-
-    setQualityAssessment(assessment);
-    setIsAssessingQuality(false);
-
-    if (currentCase) {
-      const updated: ScreeningCase = {
-        ...currentCase,
-        imageUri: acquiredImageUri,
-        imageFileName,
-        imageResolution,
-        imageFileSize,
-        quality: assessment
-      };
-      saveCase(updated);
-    }
   };
 
-  // Execute AI Pipeline (Step 4)
   const handleExecuteAiAnalysis = async () => {
-    setIsAnalyzing(true);
-    setAnalysisProgressStage(1);
-
-    const backendPromise = currentCase
-      ? submitScreeningToBackend({
-          patient: currentCase.patient,
-          eye: currentCase.eye,
-          imageFile: uploadedFile,
-          sampleId: uploadedFile ? undefined : selectedSampleId || 'sample-2',
-          screeningId: currentCase.id
-        })
-      : Promise.resolve(null);
-
-    const stages = [1, 2, 3, 4, 5, 6];
-    for (const stageNum of stages) {
-      await new Promise((resolve) => setTimeout(resolve, 260));
-      setAnalysisProgressStage(stageNum);
-    }
-
-    const persistedCase = await backendPromise;
-    setIsAnalyzing(false);
-    setStep(4);
-
-    if (persistedCase && persistedCase.aiResult) {
-      setActiveAiResult(persistedCase.aiResult);
-      setAcquiredImageUri(persistedCase.imageUri || acquiredImageUri);
-      setAcquiredGradcamUri(
-        persistedCase.gradcamUri ||
-          getGradcamForCase({
-            imageUri: persistedCase.imageUri,
-            aiResult: persistedCase.aiResult
-          })
-      );
+    const sourceToken = acquisitionTokenRef.current;
+    const imageToken = imageRevisionRef.current;
+    if (!canRunInference(qualityAssessment, sourceToken)) {
+      setAnalysisErrorType('quality_failure');
+      setAnalysisError('The backend has not confirmed this image is eligible. Upload a suitable image or recapture it.');
+      setActiveAiResult(null);
       return;
     }
+    const acceptedQuality = qualityAssessment!;
+    setAnalysisError(null);
+    setAnalysisErrorType(null);
 
-    // Graceful offline fallback
-    const chosenResult: AIAnalysisResult = activeAiResult || SAMPLE_CASES[1].aiResult;
-    setActiveAiResult(chosenResult);
-
-    const chosenGradcam =
-      acquiredGradcamUri ||
-      getGradcamForCase({
-        imageUri: acquiredImageUri,
-        aiResult: chosenResult
-      });
-    setAcquiredGradcamUri(chosenGradcam);
-
-    if (currentCase) {
-      const updated: ScreeningCase = {
-        ...currentCase,
-        imageUri: acquiredImageUri,
-        gradcamUri: chosenGradcam,
-        imageFileName,
-        imageResolution,
-        imageFileSize,
-        quality: qualityAssessment || SAMPLE_CASES[1].quality,
-        aiResult: chosenResult,
-        followUps: SAMPLE_CASES[1].followUps
-      };
-      saveCase(updated);
-    }
-  };
-
-  const handleClinicianSignoffComplete = async (review: any) => {
-    if (currentCase) {
-      const synced = await submitReviewToBackend(currentCase.id, review);
-      if (!synced) {
+    // DEMO MODE: If using a sample image (no real file uploaded), load sample result directly
+    if (acquisitionTab === 'sample') {
+      // Show demo result from pre-loaded sample data
+      const demoResult = activeAiResult || SAMPLE_CASES[1].aiResult;
+      setActiveAiResult({ ...demoResult, isDemo: true });
+      setAcquiredGradcamUri(acquiredGradcamUri || getGradcamForCase({ imageUri: acquiredImageUri, aiResult: demoResult }));
+      if (currentCase) {
         const updated: ScreeningCase = {
           ...currentCase,
-          clinicianReview: review
+          imageUri: acquiredImageUri,
+          gradcamUri: acquiredGradcamUri,
+          imageFileName,
+          imageResolution,
+          imageFileSize,
+          quality: removeAssessmentSourceToken(acceptedQuality),
+          aiResult: { ...demoResult, isDemo: true },
+          followUps: SAMPLE_CASES[1].followUps
         };
         saveCase(updated);
       }
+      setStep(4);
+      return;
+    }
+
+    // REAL MODE: Send the actual uploaded file to the backend
+    const fileToAnalyze = acquiredFile;
+    if (!fileToAnalyze) {
+      setAnalysisErrorType('quality_failure');
+      setAnalysisError('Choose or capture an image, then run the backend quality checks again.');
+      setActiveAiResult(null);
+      return;
+    }
+    setIsAnalyzing(true);
+    setAnalysisProgressStage(1);
+
+    try {
+      setAnalysisProgressStage(2);
+      const apiResponse = await analyzeImage(fileToAnalyze);
+      if (sourceToken !== acquisitionTokenRef.current) return;
+      setAnalysisProgressStage(5);
+
+      const finalAssessment = mapBackendAssessment(
+        {
+          eligible:
+            apiResponse.quality.checks.length > 0 &&
+            apiResponse.quality.checks.every((check) => check.passed),
+          quality: apiResponse.quality,
+          reason: null
+        },
+        sourceToken,
+        {
+          fundus: t.qgMetricFundus,
+          focus: t.qgMetricFocus,
+          illumination: t.qgMetricIllumination,
+          fieldOfView: t.qgMetricFov,
+          resolution: t.qgMetricResolution,
+          content: t.qgMetricContent,
+          notAssessed: t.qgNotAssessed
+        }
+      );
+      setQualityAssessment(finalAssessment);
+      if (!canRunInference(finalAssessment, sourceToken)) {
+        setIsAnalyzing(false);
+        setAnalysisProgressStage(0);
+        setActiveAiResult(null);
+        setAnalysisErrorType('quality_failure');
+        setAnalysisError('The backend did not confirm that every required image check passed. No prediction is available.');
+        if (currentCase) {
+          saveCase({
+            ...currentCase,
+            quality: removeAssessmentSourceToken(finalAssessment),
+            aiResult: null as any,
+            gradcamUri: undefined,
+            followUps: []
+          });
+        }
+        return;
+      }
+
+      const aiResult = mapApiResponseToAiResult(apiResponse);
+      setActiveAiResult(aiResult);
+      setExplainabilityError(null);
+      const explanation = apiResponse.explainability;
+      if (
+        currentCase &&
+        aiResult.gradcamAvailable &&
+        typeof aiResult.explainability?.targetClass === 'number' &&
+        explanation?.heatmap_image
+      ) {
+        await saveExplainabilityVisual({
+          screeningId: currentCase.id,
+          imageToken: imageToken,
+          targetClass: aiResult.explainability.targetClass,
+          heatmapImage: explanation.heatmap_image,
+          overlayImage: explanation.overlay_image
+        });
+        if (sourceToken !== acquisitionTokenRef.current) return;
+        setAcquiredGradcamUri(explanation.heatmap_image);
+      } else {
+        setAcquiredGradcamUri('');
+      }
+
+      if (currentCase) {
+        const updated: ScreeningCase = {
+          ...currentCase,
+          imageUri: acquiredImageUri,
+          gradcamUri: undefined,
+          imageFileName,
+          imageResolution,
+          imageFileSize,
+          quality: removeAssessmentSourceToken(finalAssessment),
+          aiResult,
+          followUps: []
+        };
+        saveCase(updated);
+      }
+
+      setAnalysisProgressStage(6);
+      setIsAnalyzing(false);
+      setStep(4);
+    } catch (err) {
+      if (sourceToken !== acquisitionTokenRef.current) return;
+      setIsAnalyzing(false);
+      setAnalysisProgressStage(0);
+      setActiveAiResult(null);
+
+      if (err instanceof QualityGateError) {
+        const failedAssessment = err.quality
+          ? mapBackendAssessment(
+              { eligible: false, quality: err.quality, reason: err.reason },
+              sourceToken,
+              {
+                fundus: t.qgMetricFundus,
+                focus: t.qgMetricFocus,
+                illumination: t.qgMetricIllumination,
+                fieldOfView: t.qgMetricFov,
+                resolution: t.qgMetricResolution,
+                content: t.qgMetricContent,
+                notAssessed: t.qgNotAssessed
+              }
+            )
+          : createUnavailableAssessment(err.reason, 'failed', sourceToken);
+        setQualityAssessment(failedAssessment);
+        if (currentCase) {
+          saveCase({
+            ...currentCase,
+            quality: removeAssessmentSourceToken(failedAssessment),
+            aiResult: null as any,
+            gradcamUri: undefined,
+            followUps: []
+          });
+        }
+        setAnalysisErrorType('quality_failure');
+        setAnalysisError(err.message);
+      } else if (err instanceof ModelUnavailableError) {
+        setAnalysisErrorType('model_unavailable');
+        setAnalysisError(err.message);
+      } else if (err instanceof TimeoutError) {
+        setAnalysisErrorType('timeout');
+        setAnalysisError(err.message);
+      } else if (err instanceof NetworkError) {
+        setAnalysisErrorType('network_error');
+        setAnalysisError(err.message);
+      } else if (err instanceof ApiError) {
+        if ([400, 413, 415].includes(err.statusCode)) {
+          const failedAssessment = createUnavailableAssessment(err.detail, 'failed', sourceToken);
+          setQualityAssessment(failedAssessment);
+          if (currentCase) {
+            saveCase({
+              ...currentCase,
+              quality: removeAssessmentSourceToken(failedAssessment),
+              aiResult: null as any,
+              gradcamUri: undefined,
+              followUps: []
+            });
+          }
+        }
+        setAnalysisErrorType('api_error');
+        setAnalysisError(err.detail);
+      } else {
+        setAnalysisErrorType('api_error');
+        setAnalysisError('An unexpected error occurred during analysis. Please try again.');
+      }
+    }
+  };
+
+  const handleClinicianSignoffComplete = (review: any) => {
+    if (currentCase) {
+      const updated: ScreeningCase = {
+        ...currentCase,
+        clinicianReview: review
+      };
+      saveCase(updated);
       setStep(5); // Proceed to Final Report
     }
   };
@@ -894,11 +1336,11 @@ export const NewScreening: React.FC = () => {
       {/* STEP 3: Image Quality Gate */}
       {step === 3 && (
         <div className="space-y-6">
-          {isAssessingQuality || !qualityAssessment ? (
+          {isAssessingQuality ? (
             <div className="bg-white rounded-xl border border-slate-200 p-12 text-center space-y-3">
               <div className="w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
               <div className="text-sm font-bold text-slate-900">Evaluating Optical Quality Gate...</div>
-              <p className="text-xs text-slate-500">Calculating Laplacian sharpness and exposure histograms on canvas</p>
+              <p className="text-xs text-slate-500">Checking this image against the backend eligibility requirements. No prediction is run during this step.</p>
             </div>
           ) : isAnalyzing ? (
             /* Multi-Stage AI Inference Pipeline Animation */
@@ -939,12 +1381,42 @@ export const NewScreening: React.FC = () => {
               </div>
             </div>
           ) : (
-            <QualityGateCard
-              assessment={qualityAssessment}
-              onProceed={handleExecuteAiAnalysis}
-              onRetake={() => setStep(2)}
-              isProcessing={isAnalyzing}
-            />
+            <div className="space-y-4">
+              {analysisError && (
+                <div
+                  role="alert"
+                  className="bg-rose-50 border border-rose-300 text-rose-900 rounded-xl p-4 text-xs space-y-1.5"
+                >
+                  <div className="font-bold uppercase tracking-wide font-mono text-rose-800">
+                    {analysisErrorType === 'quality_failure'
+                      ? 'Quality Gate Rejected Image'
+                      : analysisErrorType === 'model_unavailable'
+                      ? 'AI Model Unavailable (503)'
+                      : analysisErrorType === 'network_error'
+                      ? 'Backend Connection Error'
+                      : analysisErrorType === 'timeout'
+                      ? 'Analysis Request Timed Out'
+                      : 'Screening Analysis Failed'}
+                  </div>
+                  <p className="text-rose-800 leading-relaxed">{analysisError}</p>
+                  <p className="text-[11px] text-rose-700">
+                    {analysisErrorType === 'quality_failure'
+                      ? 'No prediction was generated. Upload a suitable retinal image or recapture it before retrying.'
+                      : 'No prediction was generated. Resolve the issue and retry when ready.'}
+                  </p>
+                </div>
+              )}
+              <QualityGateCard
+                assessment={qualityAssessment || createUnassessedAssessment()}
+                canProceed={canRunInference(qualityAssessment, acquisitionTokenRef.current)}
+                onProceed={handleExecuteAiAnalysis}
+                onRetake={() => {
+                  invalidateImageResults();
+                  setStep(2);
+                }}
+                isProcessing={isAnalyzing}
+              />
+            </div>
           )}
         </div>
       )}
@@ -962,6 +1434,10 @@ export const NewScreening: React.FC = () => {
                 aiResult={activeAiResult}
                 eyeLabel={eyeSelection === 'left' ? 'OS' : 'OD'}
                 patientId={patientId}
+                screeningId={currentCase?.id}
+                onTargetClassChange={handleExplainabilityTargetChange}
+                isChangingExplainabilityTarget={isChangingExplainabilityTarget}
+                explainabilityError={explainabilityError}
               />
             </div>
 
@@ -978,7 +1454,7 @@ export const NewScreening: React.FC = () => {
 
               <QuadrantRadar
                 quadrantCounts={activeAiResult.quadrantCounts}
-                totalLesions={activeAiResult.lesionCounts.total}
+                totalLesions={activeAiResult.lesionCounts?.total}
               />
             </div>
           </div>
@@ -996,17 +1472,22 @@ export const NewScreening: React.FC = () => {
               Clinical Findings Rationale & Decision Support
             </h3>
             <p className="text-xs text-slate-700 leading-relaxed">
-              {activeAiResult.clinicalRationale}
+              {activeAiResult.clinicalRationale ||
+                'Automated lesion rationale is not produced by the five-class DR classifier. Please review the grade probabilities and perform clinical fundus evaluation.'}
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 text-xs font-mono">
               <div className="bg-slate-50 p-2.5 rounded border border-slate-200">
                 <span className="text-slate-500 block text-[10px]">Vascular Burden</span>
-                <span className="text-slate-800">{activeAiResult.anatomicalDistribution}</span>
+                <span className="text-slate-800">
+                  {activeAiResult.anatomicalDistribution || 'Not assessed — requires clinician evaluation'}
+                </span>
               </div>
               <div className="bg-slate-50 p-2.5 rounded border border-slate-200">
                 <span className="text-slate-500 block text-[10px]">Macular Risk</span>
                 <span className="text-slate-800 uppercase font-bold text-amber-800">
-                  {activeAiResult.macularRiskAssessment} Risk · {activeAiResult.visualThreatAssessment}
+                  {activeAiResult.macularRiskAssessment
+                    ? `${activeAiResult.macularRiskAssessment} Risk · ${activeAiResult.visualThreatAssessment ?? ''}`
+                    : 'Not assessed — requires clinician evaluation'}
                 </span>
               </div>
             </div>

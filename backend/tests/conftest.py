@@ -1,133 +1,231 @@
-"""Pytest fixtures providing isolated SQLite database and storage directories."""
+"""Shared pytest fixtures for IRISaathi backend tests."""
 
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 from typing import Generator
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
-from sqlalchemy.orm import Session, sessionmaker
-
-from app import main as main_module
-from app.api import health as health_api
-from app.api import screening as screening_api
-from app.core import config as config_module
-from app.core.config import Settings
-from app.core.database import create_db_engine, get_db, init_db
-from app.main import create_app
-from app.services.model_service import ModelService
-from app.services.screening_service import ScreeningService
 
 
-def make_synthetic_fundus_bytes(
-    size: tuple[int, int] = (512, 512),
-    sharp: bool = True,
-    image_format: str = "PNG",
-) -> bytes:
-    """Create a synthetic fundus-like test image in memory."""
-    img = Image.new("RGB", size, (10, 10, 14))
+# ---------------------------------------------------------------------------
+# Minimal image helpers
+# ---------------------------------------------------------------------------
+
+def _make_valid_test_image(width: int = 512, height: int = 512) -> Image.Image:
+    """A synthetic fundus-like image for testing the input gate."""
+    img = Image.new("RGB", (width, height), color=(0, 0, 0))
     draw = ImageDraw.Draw(img)
-    w, h = size
-    margin = w // 10
-    if sharp:
-        # Illuminated retinal disc + high-contrast vessel-like lines
-        draw.ellipse((margin, margin, w - margin, h - margin), fill=(175, 82, 48))
-        draw.ellipse((w // 2 - 28, h // 2 - 28, w // 2 + 28, h // 2 + 28), fill=(235, 190, 110))
-        for offset in (-80, -40, 0, 40, 80):
-            draw.line(
-                [(w // 2, h // 2), (w // 2 + offset * 2, margin + 20)],
-                fill=(95, 22, 18),
-                width=4,
-            )
-            draw.line(
-                [(w // 2, h // 2), (w // 2 + offset * 2, h - margin - 20)],
-                fill=(95, 22, 18),
-                width=4,
-            )
-    else:
-        # Flat, dark, low-contrast frame
-        draw.rectangle((0, 0, w, h), fill=(18, 18, 20))
+    draw.ellipse((0, 0, width - 1, height - 1), fill=(175, 82, 34))
+    draw.ellipse(
+        (width * 0.19, height * 0.31, width * 0.39, height * 0.52),
+        fill=(226, 160, 92),
+    )
+    draw.ellipse(
+        (width * 0.56, height * 0.50, width * 0.70, height * 0.65),
+        fill=(82, 35, 20),
+    )
+    vessel_color = (106, 32, 23)
+    vessel_width = max(2, min(width, height) // 150)
+    draw.line((width * 0.29, height * 0.42, width * 0.60, height * 0.19), fill=vessel_color, width=vessel_width)
+    draw.line((width * 0.30, height * 0.43, width * 0.72, height * 0.35), fill=vessel_color, width=vessel_width)
+    draw.line((width * 0.30, height * 0.43, width * 0.52, height * 0.78), fill=vessel_color, width=vessel_width)
+    return img
 
+
+def _make_jpeg_bytes(width: int = 512, height: int = 512) -> bytes:
+    img = _make_valid_test_image(width, height)
     buf = io.BytesIO()
-    img.save(buf, format=image_format)
-    return buf.getvalue()
+    img.save(buf, format="JPEG")
+    buf.seek(0)
+    return buf.read()
 
 
-@pytest.fixture()
-def test_settings(tmp_path: Path) -> Settings:
-    upload_dir = tmp_path / "uploads"
-    report_dir = tmp_path / "reports"
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    report_dir.mkdir(parents=True, exist_ok=True)
-    db_file = tmp_path / "test_irisaathi.db"
-
-    return Settings(
-        app_name="IRISaathi Test API",
-        app_version="0.1.0-test",
-        app_env="testing",
-        debug=True,
-        host="127.0.0.1",
-        port=8000,
-        backend_dir=Path(__file__).resolve().parents[1],
-        database_url=f"sqlite:///{db_file.as_posix()}",
-        upload_dir=upload_dir,
-        report_dir=report_dir,
-        cors_origins=[
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ],
-        max_upload_size_mb=5,
-        allowed_extensions=(".jpg", ".jpeg", ".png", ".webp"),
-        model_weights_path=None,
-        seed_demo_on_startup=False,
-    )
+def _make_png_bytes(width: int = 512, height: int = 512) -> bytes:
+    img = _make_valid_test_image(width, height)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf.read()
 
 
-@pytest.fixture()
-def db_session(test_settings: Settings) -> Generator[Session, None, None]:
-    engine = create_db_engine(test_settings.database_url)
-    init_db(engine)
-    TestingSessionLocal = sessionmaker(
-        bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
-    )
-    session = TestingSessionLocal()
-    try:
-        yield session
-    finally:
-        session.close()
-        engine.dispose()
+def _make_blank_jpeg_bytes(width: int = 512, height: int = 512) -> bytes:
+    """Nearly blank (very low contrast) image to trigger the quality gate."""
+    img = Image.new("RGB", (width, height), color=(10, 10, 10))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    buf.seek(0)
+    return buf.read()
 
 
-@pytest.fixture()
-def client(
-    test_settings: Settings,
-    db_session: Session,
-    monkeypatch: pytest.MonkeyPatch,
-) -> Generator[TestClient, None, None]:
-    monkeypatch.setattr(config_module, "get_settings", lambda: test_settings)
-    monkeypatch.setattr(main_module, "get_settings", lambda: test_settings)
-    monkeypatch.setattr(main_module, "init_db", lambda: None)
-    monkeypatch.setattr(health_api, "get_settings", lambda: test_settings)
-    monkeypatch.setattr(screening_api, "get_settings", lambda: test_settings)
+def _make_tiny_jpeg_bytes() -> bytes:
+    """Below minimum resolution (100×100) to trigger the quality gate."""
+    img = Image.new("RGB", (100, 100), color=(100, 80, 60))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    buf.seek(0)
+    return buf.read()
 
-    app = create_app()
 
-    def override_get_db() -> Generator[Session, None, None]:
-        yield db_session
+# ---------------------------------------------------------------------------
+# Fake model predict return
+# ---------------------------------------------------------------------------
 
-    def override_screening_service() -> ScreeningService:
-        return ScreeningService(
-            settings=test_settings,
-            model_service=ModelService(settings=test_settings),
-        )
+FAKE_PREDICTION = {
+    "model_identifier": "IRISaathi-EfficientNet-B0-APTOS-v1",
+    "grade": 2,
+    "grade_name": "Moderate NPDR",
+    "confidence_percent": 75.5,
+    "probabilities_percent": {
+        "grade0": 5.0,
+        "grade1": 10.0,
+        "grade2": 75.5,
+        "grade3": 7.0,
+        "grade4": 2.5,
+    },
+    "processing_time_ms": 42.0,
+}
 
-    app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[screening_api.get_screening_service] = override_screening_service
 
-    with TestClient(app) as test_client:
-        yield test_client
+def _fake_explainability(status: str = "failed", target_class: int = 2) -> dict:
+    return {
+        "status": status,
+        "requested": status != "not_requested",
+        "available": status == "available",
+        "method": "Grad-CAM" if status != "not_requested" else None,
+        "target_class": target_class if status != "not_requested" else None,
+        "target_class_name": "Moderate NPDR" if status != "not_requested" else None,
+        "target_layer": "features.8.0" if status == "available" else None,
+        "model_identifier": "IRISaathi-EfficientNet-B0-APTOS-v1",
+        "heatmap_image": "data:image/png;base64,dGVzdA==" if status == "available" else None,
+        "overlay_image": "data:image/png;base64,dGVzdA==" if status == "available" else None,
+        "message": "Grad-CAM generation failed for this inference." if status == "failed" else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# App client fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def client_no_model() -> Generator[TestClient, None, None]:
+    """App client where the model is NOT loaded (simulates missing checkpoint)."""
+    # Reset settings cache so env changes take effect
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    from app.main import app
+    from app.api import health as health_module
+    from app.services import screening_service as screening_module
+    from app import main as main_module
+    from app.services import model_service as ms_module
+
+    # Patch model_service so it reports not loaded
+    mock_service = MagicMock()
+    mock_service.is_loaded = False
+    mock_service.identifier = None
+    mock_service.status.return_value = {
+        "loaded": False,
+        "model_identifier": None,
+        "device": None,
+        "error": "Model checkpoint not found.",
+        "checkpoint_meta": {},
+    }
+    from app.services.model_service import ModelUnavailableError
+    mock_service.predict.side_effect = ModelUnavailableError("Model not loaded.")
+    mock_service.predict_with_explainability.side_effect = ModelUnavailableError("Model not loaded.")
+    mock_service.generate_explanation.side_effect = ModelUnavailableError("Model not loaded.")
+    mock_service.load.return_value = None
+
+    with (
+        patch.object(ms_module, "model_service", mock_service),
+        patch.object(main_module, "model_service", mock_service),
+        patch.object(health_module, "model_service", mock_service),
+        patch.object(screening_module, "model_service", mock_service),
+    ):
+        with TestClient(app, raise_server_exceptions=True) as c:
+            yield c
+
+
+@pytest.fixture
+def client_with_model() -> Generator[TestClient, None, None]:
+    """App client where the model IS loaded and returns a fake prediction."""
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    from app.main import app
+    from app.api import health as health_module
+    from app.services import screening_service as screening_module
+    from app import main as main_module
+    from app.services import model_service as ms_module
+
+    mock_service = MagicMock()
+    mock_service.is_loaded = True
+    mock_service.identifier = "IRISaathi-EfficientNet-B0-APTOS-v1"
+    mock_service.status.return_value = {
+        "loaded": True,
+        "model_identifier": "IRISaathi-EfficientNet-B0-APTOS-v1",
+        "device": "cpu",
+        "error": None,
+        "checkpoint_meta": {
+            "architecture": "efficientnet_b0",
+            "num_classes": 5,
+            "image_size": 224,
+            "best_val_macro_f1": 0.6831,
+            "epoch": 17,
+        },
+    }
+    def fake_predict_with_explainability(image, *, generate_explainability=True):
+        status = "failed" if generate_explainability else "not_requested"
+        return {
+            **FAKE_PREDICTION,
+            "explainability": _fake_explainability(status),
+        }
+
+    mock_service.predict.return_value = FAKE_PREDICTION
+    mock_service.predict_with_explainability.side_effect = fake_predict_with_explainability
+    mock_service.generate_explanation.return_value = _fake_explainability("available", 3)
+    mock_service.load.return_value = None
+
+    with (
+        patch.object(ms_module, "model_service", mock_service),
+        patch.object(main_module, "model_service", mock_service),
+        patch.object(health_module, "model_service", mock_service),
+        patch.object(screening_module, "model_service", mock_service),
+    ):
+        with TestClient(app, raise_server_exceptions=True) as c:
+            yield c
+
+
+# ---------------------------------------------------------------------------
+# Convenience byte fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def valid_jpeg() -> bytes:
+    return _make_jpeg_bytes()
+
+
+@pytest.fixture
+def valid_png() -> bytes:
+    return _make_png_bytes()
+
+
+@pytest.fixture
+def blank_jpeg() -> bytes:
+    return _make_blank_jpeg_bytes()
+
+
+@pytest.fixture
+def tiny_jpeg() -> bytes:
+    return _make_tiny_jpeg_bytes()
+
+
+@pytest.fixture
+def corrupt_bytes() -> bytes:
+    return b"THIS IS NOT AN IMAGE AT ALL \x00\x01\x02"

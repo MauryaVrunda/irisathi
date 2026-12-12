@@ -191,6 +191,8 @@ export interface Translations {
   qgMetricFovDesc: string;
   qgMetricResolution: string;
   qgMetricResolutionDesc: string;
+  qgMetricContent: string;
+  qgNotAssessed: string;
   qgRunAnalysisBtn: string;
   qgRetakeBtn: string;
   qgSharpNotice: string;
@@ -206,7 +208,7 @@ export interface Translations {
   aiProcessingNote: string;
   aiRealVsDemoNotice: string;
 
-  // Workstation / Grad-CAM++
+  // Workstation / Grad-CAM
   wsTitle: string;
   wsOriginal: string;
   wsGradCam: string;
@@ -390,7 +392,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     roleOperator: 'Operator',
     roleClinician: 'Clinician',
     roleOperatorDesc: 'Capture patient information, upload retinal images and initiate screening.',
-    roleClinicianDesc: 'Review AI findings, Grad-CAM explanations, verify diagnosis and generate reports.',
+    roleClinicianDesc: 'Review AI findings and Grad-CAM explanations when available, verify results and generate reports.',
 
     navDashboard: 'Dashboard',
     navNewScreening: 'New Screening',
@@ -545,9 +547,9 @@ export const translations: Record<SupportedLanguage, Translations> = {
     acqProceedToQualityGate: 'Evaluate Image Quality Gate',
 
     qgTitle: 'Optical Quality Gate Assessment',
-    qgSubtitle: 'Rigorous 5-point automated clinical image quality validation before deep inference',
-    qgValidatedTitle: 'FUNDUS IMAGE VALIDATED',
-    qgScoreLabel: 'Overall Image Quality Index',
+    qgSubtitle: 'Backend eligibility checks for this image before model inference',
+    qgValidatedTitle: 'IMAGE QUALITY GATE',
+    qgScoreLabel: 'Technical image quality score',
     qgPassedStatus: 'PASSED GATE',
     qgReviewStatus: 'REVIEW ADVISABLE',
     qgFailedStatus: 'QUALITY REJECTED',
@@ -561,6 +563,8 @@ export const translations: Record<SupportedLanguage, Translations> = {
     qgMetricFovDesc: 'Standard macular and vascular arcade coverage captured',
     qgMetricResolution: 'Matrix Resolution',
     qgMetricResolutionDesc: 'Image matrix adequate for microvascular lesion resolution',
+    qgMetricContent: 'Image Content',
+    qgNotAssessed: 'Not assessed',
     qgRunAnalysisBtn: 'Proceed with AI Analysis',
     qgRetakeBtn: 'Acquire New Image',
     qgSharpNotice: 'Quality calibration calibrated for clinical non-mydriatic fundus cameras. Original image preserved without downsampling.',
@@ -570,14 +574,14 @@ export const translations: Record<SupportedLanguage, Translations> = {
     aiStage2: '2. Macular center & optic disc localization',
     aiStage3: '3. Lesion segmentation (Microaneurysms, Hemorrhages, Exudates)',
     aiStage4: '4. Deep ordinal ICDR severity classification',
-    aiStage5: '5. Grad-CAM++ saliency activation mapping',
+    aiStage5: '5. Grad-CAM saliency map (when available)',
     aiStage6: '6. Synthesizing clinical explanation & decision support',
     aiProcessingNote: 'Real-time multi-stage inference executing. Visualizing explainability matrices...',
     aiRealVsDemoNotice: 'Real model inference executing on input matrix.',
 
     wsTitle: 'RETINAL SALIENCY & EXPLAINABILITY WORKSTATION',
     wsOriginal: 'Original Fundus',
-    wsGradCam: 'Grad-CAM++',
+    wsGradCam: 'Grad-CAM',
     wsOverlay: 'Heatmap Overlay',
     wsRedFree: 'Red-Free Filter',
     wsZoomIn: 'Zoom +',
@@ -727,7 +731,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     aboutProblemTitle: 'The Rural Blindness Challenge',
     aboutProblemText: 'Diabetic Retinopathy (DR) is the leading cause of preventable blindness in working-age adults. In rural India, over 70% of diabetic patients never undergo an annual dilated eye examination due to severe shortages of vitreoretinal specialists and diagnostic equipment in Primary Health Centres.',
     aboutSolutionTitle: 'Explainable AI at the Last Mile',
-    aboutSolutionText: 'IRISaathi bridges this critical gap by empowering frontline health workers (Operators) to capture non-mydriatic fundus images, validate optical quality at the point of care, and obtain explainable Grad-CAM++ lesion-level decision support. Tele-ophthalmologists (Clinicians) rapidly review, verify, and generate certified multilingual reports and patient SMS alerts.',
+    aboutSolutionText: 'IRISaathi helps frontline health workers capture fundus images, check image quality, and receive a DR model result with a Grad-CAM explanation when one is available. Clinicians review the result and prepare multilingual reports and follow-up messages.',
     aboutUspTitle: 'Healthcare Without Language Barriers',
     aboutUspSubtitle: 'Full end-to-end interface and patient communications available in native regional languages',
     aboutUspEng: 'English: Full clinical workstation & standardized medical nomenclature',
@@ -747,7 +751,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     roleOperator: 'ઓપરેટર (Operator)',
     roleClinician: 'તબીબ / નેત્ર નિષ્ણાત (Clinician)',
     roleOperatorDesc: 'દર્દીની માહિતી નોંધો, રેટિના છબી અપલોડ કરો અને સ્ક્રીનિંગ શરૂ કરો.',
-    roleClinicianDesc: 'AI પરિણામો, Grad-CAM સમજૂતી ચકાસો, નિદાનની પુષ્ટિ કરો અને રિપોર્ટ બનાવો.',
+    roleClinicianDesc: 'AI પરિણામો અને ઉપલબ્ધ હોય ત્યારે Grad-CAM સમજૂતીની સમીક્ષા કરો, પરિણામ ચકાસો અને રિપોર્ટ બનાવો.',
 
     navDashboard: 'ડેશબોર્ડ',
     navNewScreening: 'નવું સ્ક્રીનિંગ',
@@ -902,9 +906,9 @@ export const translations: Record<SupportedLanguage, Translations> = {
     acqProceedToQualityGate: 'ગુણવત્તા ગેટ ચકાસણી માટે આગળ વધો',
 
     qgTitle: 'ઓપ્ટિકલ ક્વોલિટી ગેટ આકારણી',
-    qgSubtitle: 'AI વિશ્લેષણ પહેલાં પાંચ પરિમાણો પર સ્વચાલિત ક્લિનિકલ ગુણવત્તા ચકાસણી',
-    qgValidatedTitle: 'ફંડસ છબી પ્રમાણિત થઈ',
-    qgScoreLabel: 'કુલ ગુણવત્તા સ્કોર',
+    qgSubtitle: 'મોડેલ વિશ્લેષણ પહેલાં આ છબી માટે બેકએન્ડ પાત્રતા ચકાસણી',
+    qgValidatedTitle: 'છબી ગુણવત્તા દ્વાર',
+    qgScoreLabel: 'તકનીકી છબી ગુણવત્તા સ્કોર',
     qgPassedStatus: 'ગેટ પાસ થયો (PASSED)',
     qgReviewStatus: 'પુનઃ સમીક્ષા યોગ્ય',
     qgFailedStatus: 'ગુણવત્તા અસ્વીકાર્ય',
@@ -918,6 +922,8 @@ export const translations: Record<SupportedLanguage, Translations> = {
     qgMetricFovDesc: 'મેક્યુલા અને મુખ્ય રક્તવાહિનીઓ પૂરતા પ્રમાણમાં આવરી લેવાઈ છે',
     qgMetricResolution: 'મેટ્રિક્સ રિઝોલ્યુશન',
     qgMetricResolutionDesc: 'સૂક્ષ્મ નુકસાન દેખાય તેટલા પર્યાપ્ત પિક્સેલ્સ છે',
+    qgMetricContent: 'છબીની સામગ્રી',
+    qgNotAssessed: 'મૂલ્યાંકન થયું નથી',
     qgRunAnalysisBtn: 'AI વિશ્લેષણ શરૂ કરો',
     qgRetakeBtn: 'નવી છબી લો',
     qgSharpNotice: 'ગુણવત્તા એલ્ગોરિધમ સચોટ છે અને સારી છબીઓને ઝાંખી ગણતું નથી. મૂળ છબી સુરક્ષિત છે.',
@@ -927,14 +933,14 @@ export const translations: Record<SupportedLanguage, Translations> = {
     aiStage2: '૨. મેક્યુલા અને ઓપ્ટિક ડિસ્ક સ્થાન નિર્ધારણ',
     aiStage3: '૩. નુકસાનની શોધ (માઇક્રોએન્યુરિઝમ, રક્તસ્ત્રાવ, એક્સ્યુડેટ્સ)',
     aiStage4: '૪. ICDR ગંભીરતા ગ્રેડિંગ વર્ગીકરણ',
-    aiStage5: '૫. Grad-CAM++ હીટમેપ નિર્માણ (Explainability)',
+    aiStage5: '૫. Grad-CAM હીટમેપ (ઉપલબ્ધ હોય ત્યારે)',
     aiStage6: '૬. તબીબી સારાંશ અને રેફરલ ભલામણ તૈયારી',
     aiProcessingNote: 'મલ્ટી-સ્ટેજ ડીપ લર્નિંગ મોડેલ વિશ્લેષણ કરી રહ્યું છે...',
     aiRealVsDemoNotice: 'ઇનપુટ છબી પર વાસ્તવિક મોડેલ ઇન્ફરન્સ થઈ રહ્યું છે.',
 
-    wsTitle: 'રેટિનલ સેલિઅન્સી અને Grad-CAM++ વર્કસ્ટેશન',
+    wsTitle: 'રેટિનલ સેલિઅન્સી અને Grad-CAM વર્કસ્ટેશન',
     wsOriginal: 'મૂળ રેટિના છબી',
-    wsGradCam: 'Grad-CAM++',
+    wsGradCam: 'Grad-CAM',
     wsOverlay: 'હીટમેપ ઓવરલે',
     wsRedFree: 'રેડ-ફ્રી (લીલો ફિલ્ટર)',
     wsZoomIn: 'ઝૂમ +',
@@ -992,7 +998,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     repSectionPatient: '૧. દર્દીની સામાન્ય માહિતી',
     repSectionMetadata: '૨. સ્ક્રીનિંગ વિગતો',
     repSectionQuality: '૩. છબી ગુણવત્તા મૂલ્યાંકન',
-    repSectionImages: '૪. મૂળ રેટિના છબી અને Grad-CAM++ હીટમેપ',
+    repSectionImages: '૪. મૂળ રેટિના છબી અને Grad-CAM હીટમેપ',
     repSectionAIClass: '૫. AI નિદાન પરિણામ',
     repSectionProbDist: '૬. ICDR સંભાવના વિતરણ',
     repSectionLesions: '૭. શોધાયેલ નુકસાન અને સ્થાનો',
@@ -1084,7 +1090,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     aboutProblemTitle: 'ગ્રામીણ અંધાપો: એક મોટો પડકાર',
     aboutProblemText: 'ડાયાબિટીક રેટિનોપેથી એ કાર્યકારી વયસ્કોમાં ટાળી શકાય તેવા અંધાપાનું મુખ્ય કારણ છે. ગ્રામીણ ભારતમાં ૭૦% થી વધુ દર્દીઓ આંખના નિષ્ણાતો અને સાધનોના અભાવે ક્યારેય સમયસર રેટિના તપાસ કરાવી શકતા નથી.',
     aboutSolutionTitle: 'છેવાડાના માનવી સુધી પહોંચતું AI',
-    aboutSolutionText: 'IRISaathi આ ખામીને દૂર કરે છે. આશા વર્કર્સ અને ફિલ્ડ ઓપરેટર્સ પ્રાથમિક આરોગ્ય કેન્દ્ર ખાતે જ રેટિના ફોટો પાડી શકે છે, તેની ગુણવત્તા ચકાસી શકે છે અને AI દ્વારા Grad-CAM++ સાથે તુરંત સમજૂતી મેળવી શકે છે. દૂર બેઠેલા ડૉક્ટરો તે તપાસીને સ્થાનિક ભાષામાં રિપોર્ટ અને SMS મોકલી શકે છે.',
+    aboutSolutionText: 'IRISaathi આરોગ્ય કર્મચારીઓને ફંડસ છબી લેવા, તેની ગુણવત્તા ચકાસવા અને DR મોડેલનું પરિણામ મેળવવામાં મદદ કરે છે. Grad-CAM સમજૂતી ઉપલબ્ધ હોય ત્યારે બતાવવામાં આવે છે. તબીબ પરિણામની સમીક્ષા કરીને સ્થાનિક ભાષામાં રિપોર્ટ અને અનુસરણ સંદેશ તૈયાર કરી શકે છે.',
     aboutUspTitle: 'ભાષાના અવરોધ વિના આરોગ્ય સેવા',
     aboutUspSubtitle: 'સંપૂર્ણ એપ્લિકેશન, દર્દી સંચાર અને રિપોર્ટ્સ સ્થાનિક ભાષાઓમાં ઉપલબ્ધ',
     aboutUspEng: 'English: Full clinical workstation & standardized medical nomenclature',
@@ -1104,7 +1110,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     roleOperator: 'ऑपरेटर (Operator)',
     roleClinician: 'चिकित्सक / नेत्र विशेषज्ञ (Clinician)',
     roleOperatorDesc: 'मरीज की जानकारी दर्ज करें, रेटिना छवि अपलोड करें और स्क्रीनिंग प्रारंभ करें।',
-    roleClinicianDesc: 'AI निष्कर्ष, Grad-CAM व्याख्या की समीक्षा करें, निदान सत्यापित करें और रिपोर्ट बनाएं।',
+    roleClinicianDesc: 'AI निष्कर्ष और उपलब्ध होने पर Grad-CAM व्याख्या की समीक्षा करें, परिणाम सत्यापित करें और रिपोर्ट बनाएं।',
 
     navDashboard: 'डैशबोर्ड',
     navNewScreening: 'नई स्क्रीनिंग',
@@ -1259,9 +1265,9 @@ export const translations: Record<SupportedLanguage, Translations> = {
     acqProceedToQualityGate: 'गुणवत्ता जांच हेतु आगे बढ़ें',
 
     qgTitle: 'ऑप्टिकल क्वालिटी गेट मूल्यांकन',
-    qgSubtitle: 'गहन AI विश्लेषण से पूर्व पांच प्रमुख मापदंडों पर स्वचालित गुणवत्ता सत्यापन',
-    qgValidatedTitle: 'फंडस छवि प्रमाणित हुई',
-    qgScoreLabel: 'कुल छवि गुणवत्ता स्कोर',
+    qgSubtitle: 'मॉडल विश्लेषण से पहले इस छवि की बैकएंड पात्रता जाँच',
+    qgValidatedTitle: 'छवि गुणवत्ता जाँच',
+    qgScoreLabel: 'तकनीकी छवि गुणवत्ता स्कोर',
     qgPassedStatus: 'गेट उत्तीर्ण (PASSED)',
     qgReviewStatus: 'पुनरावलोकन उचित',
     qgFailedStatus: 'गुणवत्ता अस्वीकृत',
@@ -1275,6 +1281,8 @@ export const translations: Record<SupportedLanguage, Translations> = {
     qgMetricFovDesc: 'मैक्युला एवं मुख्य संवहनी चाप पूर्णतः सम्मिलित हैं',
     qgMetricResolution: 'मैट्रिक्स रिजॉल्यूशन',
     qgMetricResolutionDesc: 'सूक्ष्म रक्तस्राव पहचानने योग्य पर्याप्त पिक्सल घनत्व',
+    qgMetricContent: 'छवि सामग्री',
+    qgNotAssessed: 'आकलन नहीं हुआ',
     qgRunAnalysisBtn: 'AI विश्लेषण प्रारंभ करें',
     qgRetakeBtn: 'नई तस्वीर लें',
     qgSharpNotice: 'गुणवत्ता एल्गोरिथ्म संतुलित है और अच्छी छवियों को धुंधला नहीं बताता। मूल छवि सुरक्षित रखी जाती है।',
@@ -1284,14 +1292,14 @@ export const translations: Record<SupportedLanguage, Translations> = {
     aiStage2: '२. मैक्युला केंद्र एवं ऑप्टिक डिस्क स्थानीयकरण',
     aiStage3: '३. घाव पहचान (माइक्रोएन्यूरिज्म, रक्तस्राव, एक्स्युडेट्स)',
     aiStage4: '४. गहन ICDR गंभीरता वर्गीकरण',
-    aiStage5: '५. Grad-CAM++ सेलियन्सी हीटमैप निर्माण',
+    aiStage5: '५. Grad-CAM हीटमैप (उपलब्ध होने पर)',
     aiStage6: '६. नैदानिक सारांश और विशेषज्ञ रेफरल अनुशंसा',
     aiProcessingNote: 'मल्टी-स्टेज डीप लर्निंग मॉडल प्रक्रिया में है...',
     aiRealVsDemoNotice: 'इनपुट छवि पर वास्तविक मॉडल इनफरेंस सक्रिय है।',
 
-    wsTitle: 'रेटिनल सेलियन्सी एवं Grad-CAM++ वर्कस्टेशन',
+    wsTitle: 'रेटिनल सेलियन्सी एवं Grad-CAM वर्कस्टेशन',
     wsOriginal: 'मूल फंडस छवि',
-    wsGradCam: 'Grad-CAM++',
+    wsGradCam: 'Grad-CAM',
     wsOverlay: 'हीटमैप ओवरले',
     wsRedFree: 'रेड-फ्री (हरा फिल्टर)',
     wsZoomIn: 'ज़ूम +',
@@ -1349,7 +1357,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     repSectionPatient: '१. मरीज की जानकारी',
     repSectionMetadata: '२. स्क्रीनिंग विवरण',
     repSectionQuality: '३. छवि गुणवत्ता मूल्यांकन',
-    repSectionImages: '૪. मूल रेटिना छवि एवं Grad-CAM++ हीटमैप',
+    repSectionImages: '४. मूल रेटिना छवि एवं Grad-CAM हीटमैप',
     repSectionAIClass: '५. AI नैदानिक वर्गीकरण',
     repSectionProbDist: '६. ICDR संभावना वितरण',
     repSectionLesions: '७. चिन्हित घाव और निष्कर्ष',
@@ -1441,7 +1449,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     aboutProblemTitle: 'ग्रामीण अंधापन: एक विकट चुनौती',
     aboutProblemText: 'डायबिटिक रेटिनोपैथी कार्यशील वयस्कों में रोके जा सकने वाले अंधेपन का सबसे प्रमुख कारण है। ग्रामीण भारत में ७०% से अधिक मधुमेह रोगी नेत्र रोग विशेषज्ञों और अत्याधुनिक उपकरणों की कमी के कारण समय पर जांच नहीं करा पाते।',
     aboutSolutionTitle: 'अंतिम छोर तक व्याख्यायोग्य AI की पहुंच',
-    aboutSolutionText: 'IRISaathi इस अंतर को पाटता है। आशा कार्यकर्ता एवं फील्ड ऑपरेटर प्राथमिक स्वास्थ्य केंद्र पर ही फंडस तस्वीर ले सकते हैं, गुणवत्ता जांच सकते हैं और AI द्वारा Grad-CAM++ घाव-स्तरीय व्याख्या प्राप्त कर सकते हैं। दूर बैठे विशेषज्ञ इसकी पुष्टि कर स्थानीय भाषा में रिपोर्ट व SMS प्रेषित कर सकते हैं।',
+    aboutSolutionText: 'IRISaathi स्वास्थ्य कर्मियों को फंडस छवि लेने, उसकी गुणवत्ता जांचने और DR मॉडल का परिणाम पाने में मदद करता है। Grad-CAM व्याख्या उपलब्ध होने पर दिखाई जाती है। चिकित्सक परिणाम की समीक्षा करके स्थानीय भाषा में रिपोर्ट और फॉलो-अप संदेश तैयार कर सकते हैं।',
     aboutUspTitle: 'भाषा की बाधा के बिना सुलभ स्वास्थ्य सेवा',
     aboutUspSubtitle: 'सम्पूर्ण इंटरफ़ेस, मरीज संवाद और क्लिनिकल रिपोर्ट्स स्थानीय भाषाओं में उपलब्ध',
     aboutUspEng: 'English: Full clinical workstation & standardized medical nomenclature',

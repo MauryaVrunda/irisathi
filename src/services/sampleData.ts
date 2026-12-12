@@ -101,6 +101,7 @@ export const SAMPLE_CASES: ScreeningCase[] = [
     },
     aiResult: {
       isDemo: true,
+      gradcamAvailable: true,
       sampleId: 'sample-1',
       predictedGrade: 0,
       predictedGradeName: 'Grade 0 — No Diabetic Retinopathy',
@@ -242,6 +243,7 @@ export const SAMPLE_CASES: ScreeningCase[] = [
     },
     aiResult: {
       isDemo: true,
+      gradcamAvailable: true,
       sampleId: 'sample-2',
       predictedGrade: 2,
       predictedGradeName: 'Grade 2 — Moderate Non-Proliferative DR (Moderate NPDR)',
@@ -384,6 +386,7 @@ export const SAMPLE_CASES: ScreeningCase[] = [
     },
     aiResult: {
       isDemo: true,
+      gradcamAvailable: true,
       sampleId: 'sample-3',
       predictedGrade: 4,
       predictedGradeName: 'Grade 4 — Proliferative Diabetic Retinopathy (PDR)',

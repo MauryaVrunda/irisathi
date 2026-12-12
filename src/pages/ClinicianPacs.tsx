@@ -1,34 +1,37 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState } from 'react';
 import { useScreening } from '../context/ScreeningContext';
 import { useLanguage } from '../context/LanguageContext';
 import { RetinalWorkstation } from '../components/RetinalWorkstation';
 import { ProbabilityChart } from '../components/ProbabilityChart';
 import { ClinicianSignoff } from '../components/ClinicianSignoff';
 import { ComprehensiveReport } from '../components/ComprehensiveReport';
-import { Stethoscope } from 'lucide-react';
+import { Stethoscope, Eye, AlertTriangle, CheckCircle, Clock, ArrowRight, ShieldCheck, X } from 'lucide-react';
 import { ScreeningCase } from '../types';
+import { explainImage } from '../services/api';
+import { mapApiExplainability, isGenuineGradCam, createImageRevision } from '../services/explainability';
+import { saveExplainabilityVisual } from '../services/explainabilityCache';
+
+async function fileFromImageUri(imageUri: string, filename: string): Promise<File> {
+  const response = await fetch(imageUri);
+  if (!response.ok) throw new Error('The original screening image could not be loaded.');
+  const blob = await response.blob();
+  return new File([blob], filename || 'screening-image.jpg', {
+    type: blob.type || 'image/jpeg'
+  });
+}
 
 export const ClinicianPacs: React.FC = () => {
-  const { cases, saveCase, submitReviewToBackend, updateReferralInBackend, backendStatus } = useScreening();
+  const { cases, saveCase } = useScreening();
   const { t } = useLanguage();
 
   const [selectedCase, setSelectedCase] = useState<ScreeningCase | null>(cases[1] || cases[0]);
+  const selectedCaseRef = useRef(selectedCase);
+  selectedCaseRef.current = selectedCase;
+  const explainabilityRequestRef = useRef(0);
+  const [isGeneratingExplainability, setIsGeneratingExplainability] = useState(false);
+  const [explainabilityError, setExplainabilityError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'workstation' | 'report'>('workstation');
   const [filter, setFilter] = useState<'all' | 'priority' | 'referable' | 'normal'>('all');
-  const [referralSaving, setReferralSaving] = useState(false);
-
-  useEffect(() => {
-    if (!selectedCase && cases.length > 0) {
-      setSelectedCase(cases[1] || cases[0]);
-      return;
-    }
-    if (selectedCase) {
-      const updated = cases.find((c) => c.id === selectedCase.id);
-      if (updated && updated !== selectedCase) {
-        setSelectedCase(updated);
-      }
-    }
-  }, [cases, selectedCase]);
 
   const filteredCases = cases.filter((c) => {
     if (filter === 'priority') return c.aiResult?.referralStatus === 'URGENT_REFERRAL';
@@ -41,43 +44,81 @@ export const ClinicianPacs: React.FC = () => {
   const referableCount = cases.filter((c) => c.aiResult?.predictedGrade >= 2).length;
   const normalCount = cases.filter((c) => c.aiResult?.predictedGrade === 0).length;
 
-  const handleSignoffUpdate = async (review: any) => {
+  const handleSignoffUpdate = (review: any) => {
     if (selectedCase) {
-      const synced = await submitReviewToBackend(selectedCase.id, review);
-      if (synced) {
-        setSelectedCase(synced);
-        return;
-      }
       const updated: ScreeningCase = {
         ...selectedCase,
         clinicianReview: review
       };
       saveCase(updated);
       setSelectedCase(updated);
+      selectedCaseRef.current = updated;
     }
   };
 
-  const handleReferralStatusChange = async (newStatus: string) => {
-    if (!selectedCase) return;
-    setReferralSaving(true);
-    const synced = await updateReferralInBackend(selectedCase.id, { status: newStatus });
-    if (synced) {
-      setSelectedCase(synced);
-    } else {
-      const updated: ScreeningCase = {
-        ...selectedCase,
-        referralInfo: {
-          priority: selectedCase.referralInfo?.priority || selectedCase.aiResult?.referralStatus || 'REFERABLE_DR',
-          facilityName: selectedCase.referralInfo?.facilityName || 'Navsari District Civil Hospital - Tele-Retina Unit',
-          status: newStatus,
-          dueDate: selectedCase.referralInfo?.dueDate,
-          notes: selectedCase.referralInfo?.notes
-        }
+  const handleExplainabilityTargetChange = async (
+    targetClass: 0 | 1 | 2 | 3 | 4
+  ): Promise<void> => {
+    const caseToUpdate = selectedCaseRef.current;
+    if (!caseToUpdate?.aiResult || caseToUpdate.aiResult.isDemo || !caseToUpdate.imageUri) return;
+
+    const requestToken = explainabilityRequestRef.current + 1;
+    explainabilityRequestRef.current = requestToken;
+    const caseId = caseToUpdate.id;
+    setIsGeneratingExplainability(true);
+    setExplainabilityError(null);
+
+    try {
+      const file = await fileFromImageUri(caseToUpdate.imageUri, caseToUpdate.imageFileName);
+      if (requestToken !== explainabilityRequestRef.current || selectedCaseRef.current?.id !== caseId) return;
+      const response = await explainImage(file, targetClass);
+      if (requestToken !== explainabilityRequestRef.current || selectedCaseRef.current?.id !== caseId) return;
+
+      let metadata = mapApiExplainability(response.explainability, response.model_identifier);
+      const imageToken = caseToUpdate.aiResult.explainability?.imageToken || createImageRevision();
+      metadata = { ...metadata, imageToken };
+      if (
+        metadata.status === 'available' &&
+        (!response.explainability.heatmap_image ||
+          metadata.targetClass !== targetClass ||
+          metadata.modelIdentifier !== caseToUpdate.aiResult.modelIdentifier)
+      ) {
+        metadata = {
+          ...metadata,
+          status: 'failed',
+          available: false,
+          message: 'The returned Grad-CAM did not match the requested class or screening model.'
+        };
+      }
+
+      const updatedResult = {
+        ...caseToUpdate.aiResult,
+        gradcamAvailable: isGenuineGradCam(metadata, caseToUpdate.aiResult.modelIdentifier),
+        explainability: metadata
       };
-      saveCase(updated);
-      setSelectedCase(updated);
+      if (updatedResult.gradcamAvailable && response.explainability.heatmap_image) {
+        await saveExplainabilityVisual({
+          screeningId: caseId,
+          imageToken,
+          targetClass,
+          heatmapImage: response.explainability.heatmap_image,
+          overlayImage: response.explainability.overlay_image
+        });
+      }
+
+      if (requestToken !== explainabilityRequestRef.current || selectedCaseRef.current?.id !== caseId) return;
+      const updatedCase = { ...caseToUpdate, aiResult: updatedResult };
+      saveCase(updatedCase);
+      setSelectedCase(updatedCase);
+      selectedCaseRef.current = updatedCase;
+      setExplainabilityError(metadata.status === 'available' ? null : metadata.message);
+    } catch (error) {
+      if (requestToken === explainabilityRequestRef.current) {
+        setExplainabilityError(error instanceof Error ? error.message : 'Grad-CAM generation failed.');
+      }
+    } finally {
+      if (requestToken === explainabilityRequestRef.current) setIsGeneratingExplainability(false);
     }
-    setReferralSaving(false);
   };
 
   return (
@@ -162,7 +203,13 @@ export const ClinicianPacs: React.FC = () => {
               return (
                 <div
                   key={c.id}
-                  onClick={() => setSelectedCase(c)}
+                  onClick={() => {
+                    explainabilityRequestRef.current += 1;
+                    setIsGeneratingExplainability(false);
+                    setExplainabilityError(null);
+                    selectedCaseRef.current = c;
+                    setSelectedCase(c);
+                  }}
                   className={`p-3 rounded-lg border cursor-pointer transition-all ${
                     isSelected
                       ? 'border-blue-600 bg-blue-50/60 shadow-2xs'
@@ -173,20 +220,22 @@ export const ClinicianPacs: React.FC = () => {
                     <span className="font-bold font-mono text-slate-900">{c.patient.id}</span>
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono uppercase ${
-                        isUrgent
+                          !c.aiResult
+                            ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                            : isUrgent
                           ? 'bg-rose-100 text-rose-800 border border-rose-200'
                           : isReferable
                           ? 'bg-amber-100 text-amber-800 border border-amber-200'
                           : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                       }`}
                     >
-                      Grade {c.aiResult?.predictedGrade}
+                      {c.aiResult ? `Grade ${c.aiResult.predictedGrade}` : 'No prediction'}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono">
                     <span>{c.eye} Eye · {c.patient.age}y {c.patient.gender}</span>
-                    <span>Conf: {c.aiResult?.confidence.toFixed(1)}%</span>
+                    <span>{c.aiResult ? `Model confidence: ${c.aiResult.confidence.toFixed(1)}%` : 'Not available'}</span>
                   </div>
 
                   <div className="text-[10px] text-slate-400 mt-1 truncate">
@@ -233,59 +282,45 @@ export const ClinicianPacs: React.FC = () => {
               </div>
 
               {activeTab === 'workstation' ? (
-                <>
-                  <RetinalWorkstation
-                    imageUri={selectedCase.imageUri}
-                    gradcamUri={selectedCase.gradcamUri}
-                    aiResult={selectedCase.aiResult}
-                    eyeLabel={selectedCase.eye}
-                    patientId={selectedCase.patient.id}
-                  />
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <ProbabilityChart
-                      probabilities={selectedCase.aiResult.probabilities}
-                      predictedGrade={selectedCase.aiResult.predictedGrade}
-                      confidence={selectedCase.aiResult.confidence}
-                      referralStatus={selectedCase.aiResult.referralStatus}
-                      referralRecommendation={selectedCase.aiResult.referralRecommendation}
-                      isDemo={selectedCase.aiResult.isDemo}
+                selectedCase.aiResult ? (
+                  <>
+                    <RetinalWorkstation
+                      imageUri={selectedCase.imageUri}
+                      gradcamUri={selectedCase.gradcamUri}
+                      aiResult={selectedCase.aiResult}
+                      eyeLabel={selectedCase.eye}
+                      patientId={selectedCase.patient.id}
+                      screeningId={selectedCase.id}
+                      onTargetClassChange={handleExplainabilityTargetChange}
+                      isChangingExplainabilityTarget={isGeneratingExplainability}
+                      explainabilityError={explainabilityError}
                     />
 
-                    <ClinicianSignoff
-                      key={selectedCase.id}
-                      predictedGrade={selectedCase.aiResult.predictedGrade}
-                      currentReview={selectedCase.clinicianReview}
-                      onSignoff={handleSignoffUpdate}
-                    />
-                  </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <ProbabilityChart
+                        probabilities={selectedCase.aiResult.probabilities}
+                        predictedGrade={selectedCase.aiResult.predictedGrade}
+                        confidence={selectedCase.aiResult.confidence}
+                        referralStatus={selectedCase.aiResult.referralStatus}
+                        referralRecommendation={selectedCase.aiResult.referralRecommendation}
+                        isDemo={selectedCase.aiResult.isDemo}
+                      />
 
-                  {/* Referral Tracking Strip */}
-                  <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div>
-                      <span className="font-bold text-slate-800 uppercase tracking-wider text-[11px] block">
-                        Referral Coordination ({backendStatus === 'online' ? 'Persisted in SQLite' : 'Local Cache'})
-                      </span>
-                      <span className="text-slate-500 font-mono text-[11px]">
-                        Facility: {selectedCase.referralInfo?.facilityName || 'Navsari District Civil Hospital - Tele-Retina Unit'}
-                      </span>
+                      <ClinicianSignoff
+                        predictedGrade={selectedCase.aiResult.predictedGrade}
+                        currentReview={selectedCase.clinicianReview}
+                        onSignoff={handleSignoffUpdate}
+                      />
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-slate-500 font-mono">Status:</span>
-                      <select
-                        value={selectedCase.referralInfo?.status || 'pending'}
-                        disabled={referralSaving}
-                        onChange={(e) => handleReferralStatusChange(e.target.value)}
-                        className="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-                      >
-                        <option value="pending">Pending</option>
-                        <option value="scheduled">Scheduled</option>
-                        <option value="completed">Completed</option>
-                        <option value="not_required">Not Required</option>
-                      </select>
-                    </div>
-                  </div>
-                </>
+                  </>
+                ) : (
+                  <section className="rounded-xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-900">
+                    <h3 className="font-bold">No screening prediction available</h3>
+                    <p className="mt-1">This case has no DR grade, model confidence, or probability distribution.</p>
+                    <p className="mt-2 text-xs font-mono font-bold">Quality gate: {selectedCase.quality.status.toUpperCase()}</p>
+                    {selectedCase.quality.note && <p className="mt-2 text-xs">{selectedCase.quality.note}</p>}
+                  </section>
+                )
               ) : (
                 <ComprehensiveReport screeningCase={selectedCase} />
               )}

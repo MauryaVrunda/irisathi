@@ -1,72 +1,61 @@
-# IRISaathi Backend API
+# IRISaathi backend
 
-FastAPI + SQLAlchemy (SQLite) backend for the **IRISaathi** tele-ophthalmology assistive retinal screening prototype.
+FastAPI service for the IRISaathi retinal screening prototype. It validates uploaded images, runs the installed EfficientNet-B0 classifier, and exposes health, screening, and local patient-record routes.
 
-> **Medical Disclaimer:** AI predictions and Grad-CAM++ reference overlays returned by this service are non-diagnostic prototype triage outputs intended solely for decision support and demonstration. All clinical determinations must be made by a qualified ophthalmologist or licensed medical practitioner.
+## Current model
 
-## Project Structure
+The model is already included at `models/dr_classifier/aptos_efficientnet_b0_best.pth`, with its training and preprocessing details in `models/dr_classifier/metadata.json`. It is a PyTorch state-dict checkpoint. The loader rebuilds torchvision EfficientNet-B0 with a five-class head and checks the checkpoint keys and tensor shapes at startup. The current metadata reports 224 × 224 input, RGB, ImageNet normalization, and class order No DR, Mild NPDR, Moderate NPDR, Severe NPDR, Proliferative DR.
 
-```
-backend/
-├── app/
-│   ├── __init__.py
-│   ├── main.py
-│   ├── api/
-│   │   ├── __init__.py
-│   │   ├── health.py
-│   │   ├── screening.py
-│   │   └── patients.py
-│   ├── core/
-│   │   ├── __init__.py
-│   │   ├── config.py
-│   │   ├── cors.py
-│   │   ├── database.py
-│   │   └── models.py
-│   ├── schemas/
-│   │   ├── __init__.py
-│   │   └── screening.py
-│   ├── services/
-│   │   ├── __init__.py
-│   │   ├── image_service.py
-│   │   ├── quality_service.py
-│   │   ├── screening_service.py
-│   │   └── model_service.py
-│   ├── utils/
-│   │   ├── __init__.py
-│   │   └── image_utils.py
-│   └── storage/
-│       ├── uploads/
-│       └── reports/
-├── tests/
-├── requirements.txt
-├── .env
-├── .env.example
-└── README.md
-```
+The validation macro-F1 recorded in the model metadata is 0.6831 at epoch 17. These are training-project metrics, not a clinical validation claim. The softmax confidence values are not calibrated probabilities.
 
-## Setup & Run
+## Setup on Windows PowerShell
+
+From the repository root:
 
 ```powershell
 cd backend
-..\.venv\Scripts\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env -Force
-..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-## Key Endpoints
+The dependencies include FastAPI, Pillow, NumPy, PyTorch, and TorchVision. Choose CPU or CUDA PyTorch wheels appropriate for the machine if the default package index does not provide the desired build. Keep `torch` and `torchvision` versions compatible. The model can run on CPU; set `MODEL_DEVICE=auto` to use CUDA when available, or `cpu` to force CPU.
 
-- `GET /api/health` — Service & SQLite health check
-- `GET /api/patients`, `POST /api/patients`, `GET /api/patients/{id}` — Patient registry
-- `GET /api/screenings`, `POST /api/screenings`, `GET /api/screenings/{id}` — Screening sessions & retinal image upload
-- `POST /api/screenings/quality-check` — Real Pillow-based retinal image quality inspection
-- `POST /api/screenings/seed-demo` — Idempotent synthetic demo data seeder
-- `PUT /api/screenings/{id}/review` — Clinician review & sign-off
-- `PATCH /api/screenings/{id}/referral` — Referral status & facility updates
-- `GET /api/screenings/{id}/report/pdf` — Downloadable ReportLab clinical PDF report
+## Start the API
 
-## Tests
+From `backend/` with the virtual environment active:
 
 ```powershell
-cd backend
-..\.venv\Scripts\python.exe -m pytest -v
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+The frontend runs separately from the repository root:
+
+```powershell
+npm install
+npm run dev -- --host 127.0.0.1 --port 3000
+```
+
+The root `.env.example` sets `VITE_API_URL=http://127.0.0.1:8000`. Create `.env.local` from it only if you need to change the API address. Backend `CORS_ORIGINS` must include the exact frontend origin.
+
+## Routes
+
+- `GET /api/health` reports API and model readiness.
+- `POST /api/screenings/analyze` accepts multipart form data with an image field named `file`; Grad-CAM is requested by default and failures do not remove the prediction.
+- `POST /api/screenings/explain` accepts the same image and a `target_class` from 0 to 4 to generate a selected-class Grad-CAM with the loaded checkpoint.
+- `GET /docs` shows interactive API documentation.
+- Patient create/read routes use a local SQLite database for prototype data.
+
+The screening route checks readability, size, blankness, brightness, and whether the image has a dark-corner pattern consistent with the circular fundus field in the model's training images. It rejects images that fail these checks before inference. The appearance check is a conservative heuristic, not a validated retinal-image detector; unusual crops may be rejected and other dark-corner photos may still pass. Uploaded image bytes are processed in memory and are not saved. Grad-CAM uses the final EfficientNet-B0 convolution (`features.8.0`) and the same preprocessed tensor used by classification. The optional heatmap and blended image are returned in the API response; the frontend keeps them in a separate browser IndexedDB store rather than adding image payloads to screening records in localStorage.
+
+## Replacing the trained model
+
+Keep the checkpoint and `metadata.json` together under `models/dr_classifier/`. The current loader is specifically for an EfficientNet-B0 PyTorch state dict with five output classes. A replacement model must use the same architecture, class order, 224 × 224 RGB preprocessing, and ImageNet normalization, or the inference adapter must be updated to match its training pipeline. Restart the API after replacing either file and confirm `model_ready: true` from `/api/health`.
+
+See [MODEL_HANDOFF.md](MODEL_HANDOFF.md) for the contributor handoff and validation steps.
+
+## Prototype limits
+
+This is a software prototype, not a diagnostic system. The model prediction is screening support and must not be treated as a diagnosis. Patient routes have no authentication or encryption and are for synthetic demo data on a developer machine only. Do not expose this server to a network or use real patient data. Deployment would require security, privacy, and clinical validation.

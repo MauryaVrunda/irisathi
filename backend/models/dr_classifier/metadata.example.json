@@ -1,0 +1,25 @@
+{
+  "model_identifier": "replace-with-training-run-name-and-version",
+  "architecture": "efficientnet_b0",
+  "framework": "pytorch",
+  "checkpoint_format": "state_dict",
+  "num_classes": 5,
+  "image_size": 224,
+  "interpolation": "bilinear",
+  "color_order": "RGB",
+  "normalization_mean": [0.485, 0.456, 0.406],
+  "normalization_std": [0.229, 0.224, 0.225],
+  "best_val_macro_f1": null,
+  "best_epoch": null,
+  "class_to_index": {
+    "No DR": 0,
+    "Mild NPDR": 1,
+    "Moderate NPDR": 2,
+    "Severe NPDR": 3,
+    "Proliferative DR": 4
+  },
+  "notes": [
+    "Replace every run-specific value with information from the trained checkpoint.",
+    "Softmax confidence values are not calibrated clinical probabilities."
+  ]
+}

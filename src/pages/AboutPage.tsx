@@ -121,7 +121,7 @@ export const AboutPage: React.FC = () => {
         </div>
 
         <p className="text-xs text-cyan-200/90 bg-blue-950/60 p-3 rounded-lg border border-blue-800/40">
-          "IRISaathi is designed to make AI-assisted retinal screening accessible across language barriers. Every element — from clinical findings and Grad-CAM++ explanations to PDF reports and follow-up SMS alerts — operates in complete linguistic harmony without mixed-language artifacts."
+          "IRISaathi is designed to make AI-assisted retinal screening accessible across language barriers. Model predictions remain available when a Grad-CAM explanation cannot be generated, and demonstration visualizations are clearly separated from model-generated explanations."
         </p>
       </div>
 
@@ -161,9 +161,9 @@ export const AboutPage: React.FC = () => {
           </div>
 
           <div className="p-3.5 bg-slate-50 rounded-lg border border-slate-200">
-            <div className="font-bold text-slate-900 mb-1">2. Explainable Grad-CAM++</div>
+            <div className="font-bold text-slate-900 mb-1">2. Grad-CAM Explanation (when available)</div>
             <p className="text-slate-600 text-[11px]">
-              Multi-scale neural saliency maps pinpoint exact microvascular lesions used for classification, eliminating black-box opacity.
+              Grad-CAM highlights image regions that influenced the selected model class. It is not a lesion detector and does not prove a diagnosis.
             </p>
           </div>
 

@@ -1,1 +1,1 @@
-"""API route handlers."""
+"""HTTP API routes."""

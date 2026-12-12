@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Lesion, AIAnalysisResult } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 import { getGradcamForCase } from '../services/sampleData';
+import { useExplainabilityVisual } from '../services/useExplainabilityVisual';
+import { resolveExplainabilityImage } from '../services/explainability';
 import {
   ZoomIn,
   ZoomOut,
@@ -23,6 +25,10 @@ interface RetinalWorkstationProps {
   aiResult: AIAnalysisResult | null;
   eyeLabel: 'OD' | 'OS';
   patientId: string;
+  screeningId?: string;
+  onTargetClassChange?: (targetClass: 0 | 1 | 2 | 3 | 4) => Promise<void>;
+  isChangingExplainabilityTarget?: boolean;
+  explainabilityError?: string | null;
 }
 
 export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
@@ -30,7 +36,11 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
   gradcamUri,
   aiResult,
   eyeLabel,
-  patientId
+  patientId,
+  screeningId,
+  onTargetClassChange,
+  isChangingExplainabilityTarget = false,
+  explainabilityError
 }) => {
   const { t } = useLanguage();
   const [viewMode, setViewMode] = useState<'split' | 'overlay' | 'gradcam' | 'original' | 'redfree'>('split');
@@ -46,12 +56,26 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
-  // Compute authentic Grad-CAM++ saliency image
-  const effectiveGradcamUri = gradcamUri || getGradcamForCase({
-    imageUri,
-    gradcamUri,
-    aiResult: aiResult || undefined
-  });
+  const selectedTargetClass = aiResult?.explainability?.targetClass ?? aiResult?.predictedGrade ?? 0;
+  const cachedExplainability = useExplainabilityVisual(
+    screeningId,
+    aiResult?.explainability?.imageToken,
+    aiResult?.isDemo ? null : selectedTargetClass
+  );
+  const demoGradcamUri = aiResult?.isDemo
+    ? gradcamUri || getGradcamForCase({ imageUri, gradcamUri, aiResult })
+    : undefined;
+  // Precomputed assets can never be used for a real model inference.
+  const effectiveGradcamUri = aiResult
+    ? resolveExplainabilityImage(
+        aiResult.isDemo,
+        aiResult.explainability,
+        aiResult.modelIdentifier,
+        demoGradcamUri,
+        cachedExplainability?.heatmapImage
+      ) || ''
+    : '';
+  const hasExplanation = Boolean(effectiveGradcamUri);
 
   const lesions = aiResult?.lesions || [];
   const filteredLesions =
@@ -139,31 +163,34 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
         <div className="flex items-center gap-1 bg-slate-800/80 p-1 rounded-lg border border-slate-700/60">
           <button
             onClick={() => setViewMode('split')}
-            className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+            disabled={!hasExplanation}
+            className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
               viewMode === 'split' ? 'bg-cyan-600 text-white shadow-xs font-semibold' : 'text-slate-300 hover:text-white'
             }`}
-            title="Interactive Split Comparison Slider: Fundus vs Grad-CAM++"
+            title={aiResult?.isDemo ? 'Compare sample saliency illustrations' : 'Compare the original image and generated Grad-CAM'}
           >
             <Split className="w-3.5 h-3.5" />
             <span>Split Curtain</span>
           </button>
           <button
             onClick={() => setViewMode('overlay')}
-            className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+            disabled={!hasExplanation}
+            className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
               viewMode === 'overlay' ? 'bg-blue-600 text-white shadow-xs font-semibold' : 'text-slate-300 hover:text-white'
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>{t.wsOverlay}</span>
+              <span>{t.wsOverlay}</span>
           </button>
           <button
             onClick={() => setViewMode('gradcam')}
-            className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+            disabled={!hasExplanation}
+            className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
               viewMode === 'gradcam' ? 'bg-amber-600 text-white shadow-xs font-semibold' : 'text-slate-300 hover:text-white'
             }`}
           >
             <Flame className="w-3.5 h-3.5" />
-            <span>Grad-CAM++ Saliency</span>
+            <span>{aiResult?.isDemo ? 'Sample saliency' : 'Grad-CAM heatmap'}</span>
           </button>
           <button
             onClick={() => setViewMode('original')}
@@ -185,7 +212,36 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
 
         {/* View Controls: Split Presets / Opacity / Zoom / Markers */}
         <div className="flex items-center gap-2">
-          {viewMode === 'split' && (
+          {aiResult && !aiResult.isDemo && (
+            <label className="flex items-center gap-1.5 px-2 py-1 bg-slate-800 rounded-md border border-slate-700 text-[10px] text-slate-300">
+              <span>Explain target</span>
+              <select
+                value={selectedTargetClass}
+                disabled={!onTargetClassChange || isChangingExplainabilityTarget}
+                onChange={(event) => {
+                  const target = Number(event.target.value);
+                  if (target >= 0 && target <= 4) {
+                    void onTargetClassChange?.(target as 0 | 1 | 2 | 3 | 4);
+                  }
+                }}
+                className="bg-slate-900 text-cyan-200 text-[10px] rounded px-1.5 py-0.5 border border-slate-700 disabled:opacity-50"
+              >
+                <option value={0}>Grade 0 · No DR</option>
+                <option value={1}>Grade 1 · Mild</option>
+                <option value={2}>Grade 2 · Moderate</option>
+                <option value={3}>Grade 3 · Severe</option>
+                <option value={4}>Grade 4 · Proliferative</option>
+              </select>
+              {isChangingExplainabilityTarget && <span>Generating…</span>}
+              {explainabilityError && (
+                <span role="status" aria-live="polite" className="text-rose-300" title={explainabilityError}>
+                  Explanation request failed
+                </span>
+              )}
+            </label>
+          )}
+
+          {viewMode === 'split' && hasExplanation && (
             <div className="flex items-center gap-1 px-2 py-1 bg-slate-800 rounded-md border border-slate-700 text-xs">
               <span className="text-slate-400 text-[10px] uppercase font-mono">Split:</span>
               <button
@@ -209,7 +265,7 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
             </div>
           )}
 
-          {viewMode === 'overlay' && (
+          {viewMode === 'overlay' && hasExplanation && (
             <div className="flex items-center gap-2 px-2 py-1 bg-slate-800 rounded-md border border-slate-700 text-xs">
               <Sliders className="w-3.5 h-3.5 text-slate-400" />
               <span className="text-slate-400 text-[11px]">{t.wsOpacity}:</span>
@@ -264,8 +320,11 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
 
           <button
             onClick={() => setShowMarkers(!showMarkers)}
+            disabled={lesions.length === 0}
             className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
-              showMarkers
+              lesions.length === 0
+                ? 'bg-slate-800 text-slate-500 border-slate-700 cursor-not-allowed'
+                : showMarkers
                 ? 'bg-cyan-950/80 text-cyan-300 border-cyan-700'
                 : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
             }`}
@@ -306,7 +365,7 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
             <div className="absolute inset-0 rounded-full overflow-hidden pointer-events-none">
               <img
                 src={effectiveGradcamUri}
-                alt="Grad-CAM++ Saliency Heatmap"
+                alt={aiResult?.isDemo ? 'Demonstration saliency image' : 'Grad-CAM heatmap'}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-contain rounded-full shadow-2xl"
               />
@@ -324,7 +383,7 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
             >
               <img
                 src={effectiveGradcamUri}
-                alt="Grad-CAM++ Saliency Overlay"
+                alt={aiResult?.isDemo ? 'Demonstration saliency overlay' : 'Grad-CAM overlay'}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-contain rounded-full"
               />
@@ -334,7 +393,7 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
           {/* Saliency Layer: INTERACTIVE SPLIT CURTAIN Mode */}
           {viewMode === 'split' && effectiveGradcamUri && (
             <div className="absolute inset-0 rounded-full overflow-hidden pointer-events-none">
-              {/* Right side reveals Grad-CAM++ Saliency Heatmap */}
+              {/* Right side reveals the generated heatmap */}
               <div
                 className="absolute inset-0 w-full h-full overflow-hidden"
                 style={{
@@ -343,7 +402,7 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
               >
                 <img
                   src={effectiveGradcamUri}
-                  alt="Grad-CAM++ Saliency Heatmap"
+                  alt={aiResult?.isDemo ? 'Demonstration saliency image' : 'Grad-CAM heatmap'}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-contain rounded-full"
                 />
@@ -366,7 +425,7 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
 
                 {/* Left/Right labels floating */}
                 <div className="absolute -top-7 -translate-x-1/2 left-1/2 whitespace-nowrap bg-slate-900/90 text-cyan-300 border border-cyan-700/60 text-[10px] font-mono px-2 py-0.5 rounded shadow">
-                  Fundus ⯇ | ⯈ Grad-CAM++
+                  Fundus ⯇ | ⯈ {aiResult?.isDemo ? 'Demo map' : 'Grad-CAM'}
                 </div>
               </div>
             </div>
@@ -454,6 +513,18 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
             </span>
           )}
         </div>
+        {!hasExplanation && viewMode !== 'original' && viewMode !== 'redfree' && (
+          <div className="absolute inset-x-5 top-1/2 -translate-y-1/2 z-30 flex justify-center pointer-events-none">
+            <div className="max-w-sm rounded-xl border border-slate-600 bg-slate-950/90 px-5 py-4 text-center text-white shadow-xl">
+              <div className="text-xs font-bold font-mono">Explainability Unavailable</div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                {aiResult?.isDemo
+                  ? 'No demonstration image is available for this sample.'
+                  : explainabilityError || aiResult?.explainability?.message || 'No genuine Grad-CAM heatmap was generated. The screening prediction remains available.'}
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Saliency Jet Colormap Bar & Deep Learning Layer Metadata */}
@@ -462,7 +533,7 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
           <div className="flex items-center gap-3 flex-1 min-w-[280px]">
             <div className="flex items-center gap-1 text-[11px] font-mono text-cyan-300 shrink-0">
               <Flame className="w-3.5 h-3.5 text-rose-400" />
-              <span>Grad-CAM++ Jet Scale:</span>
+              <span>{aiResult?.isDemo ? 'Demo map color scale:' : 'Grad-CAM intensity scale:'}</span>
             </div>
             <div className="flex-1 max-w-xs">
               <div className="h-2 w-full rounded-full bg-gradient-to-r from-blue-700 via-cyan-400 via-emerald-400 via-yellow-400 to-red-600 shadow-inner" />
@@ -475,11 +546,15 @@ export const RetinalWorkstation: React.FC<RetinalWorkstationProps> = ({
           </div>
 
           <div className="flex items-center gap-3 text-[10px] text-slate-400 font-mono">
-            <span>Arch: <strong>ResNet50-DualOrdinal</strong></span>
+            <span>Model: <strong>{aiResult?.modelIdentifier || (aiResult ? 'EfficientNet-B0' : 'Not run')}</strong></span>
             <span>·</span>
-            <span>Layer: <strong>conv5_block3_out</strong></span>
+            <span>Explainability: <strong>{hasExplanation ? (aiResult?.isDemo ? 'Demonstration image' : aiResult?.explainability?.method) : aiResult?.explainability?.status || 'Unavailable'}</strong></span>
             <span>·</span>
-            <span className="text-cyan-400">Target: Grade {aiResult?.predictedGrade ?? 2}</span>
+            <span className="text-cyan-400">
+              {aiResult
+                ? `Predicted: Grade ${aiResult.predictedGrade} · Explanation target: Grade ${aiResult.explainability?.targetClass ?? aiResult.predictedGrade}`
+                : 'No model prediction'}
+            </span>
           </div>
         </div>
       )}

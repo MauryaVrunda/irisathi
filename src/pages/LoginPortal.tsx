@@ -173,7 +173,7 @@ export const LoginPortal: React.FC = () => {
               <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-300 font-mono">
                 <div>• Patient Demographics</div>
                 <div>• Optical Quality Gate</div>
-                <div>• Grad-CAM++ Saliency</div>
+                <div>• Grad-CAM explanation when available</div>
                 <div>• ICDR Classification</div>
                 <div>• Clinician Sign-off</div>
                 <div>• Multilingual Reports</div>

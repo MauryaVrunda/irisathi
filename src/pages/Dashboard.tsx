@@ -220,15 +220,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate, onSelectCase }
                     <div>
                       <span
                         className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold font-mono uppercase ${
-                          isReferable
+                          !c.aiResult
+                            ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                            : isReferable
                             ? 'bg-amber-100 text-amber-900 border border-amber-300'
                             : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
                         }`}
                       >
-                        Grade {c.aiResult?.predictedGrade}
+                        {c.aiResult ? `Grade ${c.aiResult.predictedGrade}` : 'No prediction'}
                       </span>
                       <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                        Conf: {c.aiResult?.confidence.toFixed(1)}%
+                        {c.aiResult ? `Model confidence: ${c.aiResult.confidence.toFixed(1)}%` : 'Not available'}
                       </div>
                     </div>
 

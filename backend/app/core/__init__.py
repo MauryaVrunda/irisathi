@@ -1,1 +1,1 @@
-"""Core configuration, CORS, and persistence layer."""
+"""Application configuration and middleware."""
